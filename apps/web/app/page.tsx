@@ -6,22 +6,26 @@ import { useRouter } from "next/navigation";
 import { api } from "../lib/api";
 import type { CapsuleSummary } from "../lib/types";
 
+const FLOW = [
+  { title: "SIL 로그 관리", sub: "관련 신호만 골라 묶기" },
+  { title: "Investigation Capsule", sub: "로그 · 그래프 · 재현 조건" },
+  { title: "재현 ⇄ 원인 분석", sub: "같은 조건으로 다시, 모듈별 조사" },
+  { title: "인계", sub: "사실 · 불확실성 · 남은 일" },
+];
+
 export default function HomePage() {
   const router = useRouter();
   const [capsules, setCapsules] = useState<CapsuleSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function reload() {
-    const data = await api<{ capsules: CapsuleSummary[] }>("/api/v1/capsules");
-    setCapsules(data.capsules);
-  }
-
   useEffect(() => {
-    reload().catch((err: Error) => setError(err.message));
+    api<{ capsules: CapsuleSummary[] }>("/api/v1/capsules")
+      .then((data) => setCapsules(data.capsules))
+      .catch((err: Error) => setError(err.message));
   }, []);
 
-  async function createCapsule() {
+  async function receive() {
     setBusy(true);
     setError(null);
     try {
@@ -31,43 +35,47 @@ export default function HomePage() {
       });
       router.push(`/capsules/${created.capsule.id}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "캡슐을 만들지 못했다");
+      setError(err instanceof Error ? err.message : "캡슐을 받지 못했다");
       setBusy(false);
     }
   }
 
   return (
-    <div className="grid">
+    <div className="grid home">
       <section>
-        <h1>실패를 넘기는 자리에서 조사가 시작된다</h1>
+        <h1>실패를 넘겨받는 순간 조사가 시작된다</h1>
         <p className="lead muted">
-          샘플은 SIL_HACKATHON의 실제 CARLA 런이다. Town10에서 MPC 조향에 drift가 실렸고,
-          프로세스는 예외 없이 끝났지만 t=41.05초에 LQR로 인계됐다. 전방 화면은 그 런의 카메라다.
+          SIL에서 난 실패를 로그째 넘기지 않고, 관련 증거만 담은 캡슐로 받아 재현과 원인 분석부터 이어 간다.
         </p>
+        <ol className="flow">
+          {FLOW.map((item) => (
+            <li key={item.title}><strong>{item.title}</strong><span className="small">{item.sub}</span></li>
+          ))}
+        </ol>
         <div className="row">
-          <button className="btn primary" data-testid="create-capsule" onClick={createCapsule} disabled={busy}>
-            {busy ? "만드는 중…" : "CARLA 런으로 캡슐 만들기"}
+          <button className="btn primary" data-testid="create-capsule" onClick={receive} disabled={busy}>
+            {busy ? "받는 중…" : "SIL 실패 받기 (CARLA 샘플 런)"}
           </button>
+          <span className="small">샘플: Town10 · MPC 조향 drift · t=41.05s LQR 인계</span>
         </div>
         {error && <p className="error">{error}</p>}
       </section>
-      <section className="grid stats">
-        <article className="card"><div className="k muted">P0</div><strong>증거 캡슐</strong><p className="small">역추적·그래프·S3 저장</p></article>
-        <article className="card"><div className="k muted">P1</div><strong>재현·진단</strong><p className="small">결정적 에이전트, A2A revision</p></article>
-        <article className="card"><div className="k muted">P2</div><strong>비교 실험</strong><p className="small">승인 토큰, 로컬 스텁</p></article>
-        <article className="card"><div className="k muted">P3</div><strong>기업 연동</strong><p className="small">SIMPHERA·Jira는 501</p></article>
-      </section>
+
       <section className="list">
-        <h2>캡슐</h2>
-        {capsules.length === 0 && <p className="muted">아직 없다. 위의 버튼이 합성 실패 로그로 첫 캡슐을 만든다.</p>}
+        <h2>받은 캡슐</h2>
+        {capsules.length === 0 && <p className="muted">아직 없다. 위 버튼으로 첫 실패를 받는다.</p>}
         {capsules.map((capsule) => (
           <Link key={capsule.id} href={`/capsules/${capsule.id}`} className="card capsule-link">
             <div className="split">
-              <strong>{capsule.requirement_id} · {capsule.scenario_id}</strong>
-              <span className="chip null">rev {capsule.current_revision}</span>
+              <strong>{capsule.scenario_id}</strong>
+              <span className="row">
+                <span className="chip null">rev {capsule.current_revision}</span>
+                <span className={`chip ${capsule.status === "investigating" ? "testing" : "supported"}`}>
+                  {capsule.status === "investigating" ? "조사 중" : capsule.status === "accepted" ? "수락됨" : "인계됨"}
+                </span>
+              </span>
             </div>
-            <div className="small">{capsule.observed_behavior}</div>
-            <div className="small">근본 원인 {capsule.root_cause ? capsule.root_cause : "미확정"} · {capsule.flow_state}</div>
+            <div className="small">{capsule.requirement_id} · t={capsule.failure_time_s.toFixed(2)}s · 우선 조사 {capsule.initial_module ?? "-"}</div>
           </Link>
         ))}
       </section>

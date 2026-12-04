@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "a2a_request.v1",
+  "title": "A2A data request",
+  "type": "object",
+  "required": ["topic", "t_start", "t_end", "requester"],
+  "properties": {
+    "topic": { "type": "string" },
+    "t_start": { "type": "number" },
+    "t_end": { "type": "number" },
+    "requester": { "type": "string" },
+    "reason": { "type": "string" }
+  }
+}

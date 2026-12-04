@@ -1,0 +1,28 @@
+{
+  "comment": "P2 target shape for AWS Batch. Not submitted by the local demo. The Terraform stack still uses a single-container placeholder.",
+  "jobDefinitionName": "sil-rerun",
+  "type": "container",
+  "platformCapabilities": ["EC2"],
+  "containerProperties": {
+    "instanceTypes": ["g5.xlarge", "g6.xlarge"],
+    "containers": [
+      {
+        "name": "carla",
+        "image": "000000000000.dkr.ecr.ap-northeast-2.amazonaws.com/sil-handoff/carla:stub",
+        "essential": true
+      },
+      {
+        "name": "autonomy-stack",
+        "image": "000000000000.dkr.ecr.ap-northeast-2.amazonaws.com/sil-handoff/autonomy-stack:stub",
+        "essential": true,
+        "dependsOn": [{ "containerName": "carla", "condition": "START" }]
+      },
+      {
+        "name": "sidecar-logger",
+        "image": "000000000000.dkr.ecr.ap-northeast-2.amazonaws.com/sil-handoff/sidecar-logger:stub",
+        "essential": false,
+        "dependsOn": [{ "containerName": "autonomy-stack", "condition": "START" }]
+      }
+    ]
+  }
+}

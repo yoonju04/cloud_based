@@ -1,0 +1,253 @@
+{
+  "Comment": "SIL failure investigation. Data approval and GPU run approval both use waitForTaskToken, so idle wait does not bill compute. The local demo records these state names; it does not execute this machine.",
+  "StartAt": "IngestFailure",
+  "States": {
+    "IngestFailure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-northeast-2:000000000000:function:sil-ingest",
+        "Payload.$": "$"
+      },
+      "ResultPath": "$.ingest",
+      "Next": "SliceAndBacktrace"
+    },
+    "SliceAndBacktrace": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-northeast-2:000000000000:function:sil-slice",
+        "Payload.$": "$"
+      },
+      "ResultPath": "$.slice",
+      "Next": "BuildCapsule"
+    },
+    "BuildCapsule": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-northeast-2:000000000000:function:sil-capsule",
+        "Payload.$": "$"
+      },
+      "ResultPath": "$.capsule",
+      "Next": "DeliverPackage"
+    },
+    "DeliverPackage": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-northeast-2:000000000000:function:sil-deliver",
+        "Payload.$": "$"
+      },
+      "ResultPath": "$.delivery",
+      "Next": "Reproduce"
+    },
+    "Reproduce": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-northeast-2:000000000000:function:sil-reproduce",
+        "Payload.$": "$"
+      },
+      "ResultPath": "$.reproduction",
+      "Next": "NeedMoreEvidence"
+    },
+    "NeedMoreEvidence": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.reproduction.a2a_required",
+          "BooleanEquals": true,
+          "Next": "PolicyCheck"
+        }
+      ],
+      "Default": "Diagnose"
+    },
+    "PolicyCheck": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-northeast-2:000000000000:function:sil-policy",
+        "Payload.$": "$"
+      },
+      "ResultPath": "$.policy",
+      "Next": "PolicyChoice"
+    },
+    "PolicyChoice": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.policy.decision",
+          "StringEquals": "allow_presigned",
+          "Next": "IssuePresignedUrl"
+        },
+        {
+          "Variable": "$.policy.decision",
+          "StringEquals": "needs_approval",
+          "Next": "WaitForDataApproval"
+        },
+        {
+          "Variable": "$.policy.decision",
+          "StringEquals": "deny",
+          "Next": "RecordPolicyDenial"
+        }
+      ],
+      "Default": "FailInvestigation"
+    },
+    "WaitForDataApproval": {
+      "Type": "Task",
+      "Comment": "SIL owner approves a confidential or unrecorded extract. Idle cost is zero while waiting.",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-northeast-2:000000000000:function:sil-notify-approval",
+        "Payload": {
+          "taskToken.$": "$$.Task.Token",
+          "kind": "data_approval",
+          "capsuleId.$": "$.capsule.id"
+        }
+      },
+      "HeartbeatSeconds": 86400,
+      "TimeoutSeconds": 604800,
+      "ResultPath": "$.dataApproval",
+      "Next": "DataApprovalChoice"
+    },
+    "DataApprovalChoice": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.dataApproval.approved",
+          "BooleanEquals": true,
+          "Next": "IssuePresignedUrl"
+        }
+      ],
+      "Default": "RecordPolicyDenial"
+    },
+    "IssuePresignedUrl": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-northeast-2:000000000000:function:sil-presign",
+        "Payload.$": "$"
+      },
+      "ResultPath": "$.presign",
+      "Next": "AttachRevision"
+    },
+    "AttachRevision": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-northeast-2:000000000000:function:sil-revision",
+        "Payload.$": "$"
+      },
+      "ResultPath": "$.revision",
+      "Next": "Diagnose"
+    },
+    "RecordPolicyDenial": {
+      "Type": "Pass",
+      "Result": "Data request was denied or the bytes are not recorded.",
+      "ResultPath": "$.policyDenial",
+      "Next": "Diagnose"
+    },
+    "Diagnose": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-northeast-2:000000000000:function:sil-diagnose",
+        "Payload.$": "$"
+      },
+      "ResultPath": "$.diagnosis",
+      "Next": "DesignExperiment"
+    },
+    "DesignExperiment": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-northeast-2:000000000000:function:sil-design-experiment",
+        "Payload.$": "$"
+      },
+      "ResultPath": "$.experiment",
+      "Next": "WaitForGpuApproval"
+    },
+    "WaitForGpuApproval": {
+      "Type": "Task",
+      "Comment": "Developer approves the GPU re-run. The token resumes this state.",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-northeast-2:000000000000:function:sil-notify-approval",
+        "Payload": {
+          "taskToken.$": "$$.Task.Token",
+          "kind": "gpu_run_approval",
+          "capsuleId.$": "$.capsule.id"
+        }
+      },
+      "HeartbeatSeconds": 86400,
+      "TimeoutSeconds": 604800,
+      "ResultPath": "$.gpuApproval",
+      "Next": "GpuApprovalChoice"
+    },
+    "GpuApprovalChoice": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.gpuApproval.approved",
+          "BooleanEquals": true,
+          "Next": "RunSimulation"
+        }
+      ],
+      "Default": "BuildHandoff"
+    },
+    "RunSimulation": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::batch:submitJob.sync",
+      "Parameters": {
+        "JobName": "sil-rerun",
+        "JobQueue": "arn:aws:batch:ap-northeast-2:000000000000:job-queue/sil-gpu",
+        "JobDefinition": "arn:aws:batch:ap-northeast-2:000000000000:job-definition/sil-multicontainer"
+      },
+      "ResultPath": "$.simulation",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.simulationError",
+          "Next": "FailInvestigation"
+        }
+      ],
+      "Next": "UpdateHypotheses"
+    },
+    "UpdateHypotheses": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-northeast-2:000000000000:function:sil-update-hypotheses",
+        "Payload.$": "$"
+      },
+      "ResultPath": "$.hypotheses",
+      "Next": "BuildHandoff"
+    },
+    "BuildHandoff": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-northeast-2:000000000000:function:sil-handoff",
+        "Payload.$": "$"
+      },
+      "ResultPath": "$.handoff",
+      "Next": "NotifyCollaborators"
+    },
+    "NotifyCollaborators": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "arn:aws:lambda:ap-northeast-2:000000000000:function:sil-notify",
+        "Payload.$": "$"
+      },
+      "ResultPath": "$.notification",
+      "End": true
+    },
+    "FailInvestigation": {
+      "Type": "Fail",
+      "Error": "InvestigationFailed",
+      "Cause": "A task failed or the policy decision was not understood."
+    }
+  }
+}

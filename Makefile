@@ -1,11 +1,14 @@
-.PHONY: demo test repro
+.PHONY: install test demo web
 
-demo:
-	python -m fts demo
+install:
+	python3 -m pip install -e ".[dev,demo]"
+	cd apps/web && npm install
 
 test:
-	pytest -q
+	python3 -m pytest -q
 
-repro:
-	python -m fts repro examples/handoff/kr_discovery.json
-	python -m fts repro examples/handoff/us_return.json
+demo:
+	bash scripts/demo.sh
+
+web:
+	cd apps/web && npm run dev

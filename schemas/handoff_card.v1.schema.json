@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "handoff_card.v1",
+  "title": "Handoff card",
+  "type": "object",
+  "required": ["to_team", "confirmed_facts", "uncertainties", "remaining_work", "root_cause"],
+  "properties": {
+    "to_team": { "type": "string" },
+    "confirmed_facts": { "type": "array", "items": { "type": "string" } },
+    "uncertainties": { "type": "array", "items": { "type": "string" } },
+    "remaining_work": { "type": "array", "items": { "type": "string" } },
+    "root_cause": { "type": ["string", "null"] }
+  }
+}

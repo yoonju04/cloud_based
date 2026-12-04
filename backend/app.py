@@ -3,9 +3,9 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from backend.service import InvestigationService
@@ -99,6 +99,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "P3": "stub",
             },
         }
+
+    @app.post("/api/v1/demo/carla-run", tags=["P0"])
+    def demo_carla(body: IngestBody | None = None):
+        payload = body or IngestBody()
+        return app.state.service.ingest_carla(
+            tenant_id=payload.tenant_id, project_id=payload.project_id, actor=payload.actor
+        )
+
+    @app.get("/api/v1/demo/carla-media/{file_path:path}", tags=["P0"])
+    def carla_media(file_path: str):
+        from carla_capture.extract import default_run_dir
+
+        root = default_run_dir().resolve()
+        target = (root / file_path).resolve()
+        if root not in target.parents or not target.is_file():
+            raise HTTPException(status_code=404, detail="media not found")
+        return FileResponse(target)
 
     @app.post("/api/v1/demo/aeb-137", tags=["P0"])
     def demo_fixture(body: IngestBody | None = None):

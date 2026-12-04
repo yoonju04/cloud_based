@@ -1,0 +1,5 @@
+{
+  "available": false,
+  "actors": [],
+  "note": "기존 런은 주변 차량 궤적을 남기지 않았다. run_capture.py는 창 안의 다른 액터 위치·속도·궤적을 기록한다."
+}

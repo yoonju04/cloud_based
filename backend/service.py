@@ -36,6 +36,9 @@ class InvestigationService:
         log = generate_log()
         return self._tx(lambda session: self._ingest(session, log, tenant_id, project_id, actor))
 
+    def ingest_carla(self, *, tenant_id: str, project_id: str, actor: str) -> dict:
+        return self._tx(lambda session: self._ingest_carla(session, tenant_id, project_id, actor))
+
     def list_capsules(self, tenant_id: str | None) -> list[dict]:
         def _read(session):
             query = session.query(Capsule).order_by(Capsule.created_at.desc())
@@ -179,9 +182,83 @@ class InvestigationService:
         session.flush()
         return self._detail(session, capsule)
 
+    def _ingest_carla(self, session, tenant_id: str, project_id: str, actor: str) -> dict:
+        from carla_capture.extract import build_document, default_run_dir, load_run
+
+        run = load_run(default_run_dir())
+        capsule_id = str(uuid.uuid4())
+        owner = "sil-team"
+        document = build_document(
+            run, capsule_id=capsule_id, tenant_id=tenant_id, project_id=project_id, owner=owner
+        )
+        object_key = capsule_object_key(tenant_id, capsule_id, 1)
+        document["artifact_uris"] = {"capsule": self.store.uri(object_key), "run": str(run["root"])}
+        self.store.put_json(object_key, document)
+        now = _now()
+        capsule = Capsule(
+            id=capsule_id,
+            tenant_id=tenant_id,
+            project_id=project_id,
+            status="investigating",
+            owner=owner,
+            baseline_run_id=document["baseline_run_id"],
+            current_revision=1,
+            root_cause_hypothesis_id=None,
+            flow_state="DeliverPackage",
+            raw_log_key=object_key,
+            created_at=now,
+        )
+        session.add(capsule)
+        self._add_revision(session, capsule, document, object_key, now)
+        session.add(
+            Hypothesis(
+                id=str(uuid.uuid4()),
+                capsule_id=capsule_id,
+                dedupe_key="initial:signal",
+                revision=1,
+                target_module="planning",
+                statement=document["initial_hypothesis"]["statement"],
+                prediction=document["diagnosis"]["next_hypothesis"],
+                state="proposed",
+                rationale="로그 관리 에이전트가 고른 검증 전 가설.",
+                source="log_management_agent",
+                evidence_topics=["lane_offset_m", "tracking_error_m", "steer_applied_rad"],
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        for module in document["diagnosis"]["modules"]:
+            session.add(
+                Hypothesis(
+                    id=str(uuid.uuid4()),
+                    capsule_id=capsule_id,
+                    dedupe_key=f"cause:{module['key']}",
+                    revision=1,
+                    target_module=module["key"],
+                    statement=module["finding"],
+                    prediction=document["diagnosis"]["next_hypothesis"] if module["key"] == "planning" else None,
+                    state=module["state"],
+                    rationale=module["finding"],
+                    source="diagnosis_orchestrator",
+                    evidence_topics=["lane_offset_m", "steer_applied_rad"],
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        for state in ("IngestFailure", "SliceAndBacktrace", "BuildCapsule", "DeliverPackage"):
+            self._audit(session, capsule_id, actor, state, {"source": "carla"})
+        session.flush()
+        return self._detail(session, capsule)
+
     def _reproduce(self, session, capsule_id: str, actor: str) -> dict:
         capsule = self._capsule(session, capsule_id)
         revision = self._revision(session, capsule)
+        if revision.document.get("source", {}).get("kind") == "carla":
+            raise PlatformError(
+                "carla_rerun",
+                "이 캡슐의 재실행은 CARLA가 있는 PC에서 run_capture.py로 한다. 종료 코드만으로는 실패가 안 보인다.",
+                409,
+            )
         remote = self.store.get_json(revision.s3_key)
         report = reproduce(
             revision.document,
@@ -238,6 +315,8 @@ class InvestigationService:
     def _diagnose(self, session, capsule_id: str, actor: str) -> dict:
         capsule = self._capsule(session, capsule_id)
         revision = self._revision(session, capsule)
+        if revision.document.get("source", {}).get("kind") == "carla":
+            return self._detail(session, capsule)
         report = DiagnosisOrchestrator().run(revision.document)
         if report.root_cause is not None:
             raise PlatformError("root_cause_set_by_agent", "원인 분석 에이전트는 root_cause를 세팅하지 않는다", 500)
@@ -361,6 +440,9 @@ class InvestigationService:
 
     def _fulfill(self, session, capsule: Capsule, row: A2ARequest, actor: str) -> None:
         previous = self._revision(session, capsule)
+        if previous.document.get("source", {}).get("kind") == "carla":
+            self._fulfill_carla(session, capsule, previous, row, actor)
+            return
         now = _now()
         next_revision = capsule.current_revision + 1
         if row.topic in {"raw.camera", "raw.lidar"}:
@@ -425,6 +507,47 @@ class InvestigationService:
         capsule.flow_state = "AttachRevision"
         row.status = "fulfilled"
         row.presigned_url = url
+        row.expires_in = PRESIGN_TTL_SECONDS
+        row.resulting_revision = next_revision
+        row.detail = {"resolved_by": actor}
+        self._audit(session, capsule.id, actor, "IssuePresignedUrl", {"request_id": row.id, "expires_in": PRESIGN_TTL_SECONDS})
+        self._audit(session, capsule.id, actor, "AttachRevision", {"revision": next_revision})
+
+    def _fulfill_carla(self, session, capsule: Capsule, previous: Revision, row: A2ARequest, actor: str) -> None:
+        from carla_capture.extract import build_document, load_run
+
+        now = _now()
+        next_revision = capsule.current_revision + 1
+        run = load_run(previous.document["artifact_uris"]["run"])
+        extra = [lane["topic"] for lane in previous.document["trace"]["lanes"]]
+        if row.topic not in extra and row.topic != "raw.camera":
+            extra.append(row.topic)
+        document = build_document(
+            run,
+            capsule_id=capsule.id,
+            tenant_id=capsule.tenant_id,
+            project_id=capsule.project_id,
+            owner=capsule.owner,
+            revision=next_revision,
+            extra_lanes=extra,
+        )
+        document["initial_hypothesis"] = previous.document["initial_hypothesis"]
+        document["provenance"] = {
+            **document["provenance"],
+            "extended_from_revision": previous.revision,
+            "a2a_request_id": row.id,
+            "a2a_topic": row.topic,
+        }
+        if row.topic == "raw.camera":
+            document["camera"] = {**document["camera"], "released": True}
+        object_key = capsule_object_key(capsule.tenant_id, capsule.id, next_revision)
+        document["artifact_uris"] = {"capsule": self.store.uri(object_key), "run": str(run["root"])}
+        self.store.put_json(object_key, document)
+        self._add_revision(session, capsule, document, object_key, now)
+        capsule.current_revision = next_revision
+        capsule.flow_state = "AttachRevision"
+        row.status = "fulfilled"
+        row.presigned_url = self.store.presign(object_key, PRESIGN_TTL_SECONDS)
         row.expires_in = PRESIGN_TTL_SECONDS
         row.resulting_revision = next_revision
         row.detail = {"resolved_by": actor}
@@ -500,6 +623,8 @@ class InvestigationService:
         hypotheses = session.query(Hypothesis).filter_by(capsule_id=capsule.id).all()
         experiments = session.query(Experiment).filter_by(capsule_id=capsule.id).all()
         card = assemble_card(document=revision.document, hypotheses=hypotheses, experiments=experiments)
+        if revision.document.get("source", {}).get("kind") == "carla":
+            card = {**card, **_carla_handoff_sections(revision.document)}
         receipts = [
             self.notifier.send(channel, {"capsule_id": capsule.id, "to_team": card["to_team"]})
             for channel in ("jira", "slack")
@@ -735,6 +860,34 @@ class InvestigationService:
             raise
         finally:
             session.close()
+
+
+def _carla_handoff_sections(document: dict) -> dict:
+    planning = next(item for item in document["diagnosis"]["modules"] if item["key"] == "planning")
+    world_map = document.get("map") or {}
+    actors = document.get("actors") or {}
+    return {
+        "to_team": "Planning Team",
+        "supported_hypothesis": {
+            "state": planning["state"],
+            "state_label": planning["state_label"],
+            "text": document["diagnosis"]["next_hypothesis"],
+        },
+        "experiment_evidence": "같은 시드의 drift 제거 재실행은 아직 없다. CARLA가 있는 PC에서 run_capture.py를 한 번 더 돌린다.",
+        "remaining_tasks": [
+            "drift를 끄고 같은 경로를 다시 녹화한다.",
+            "인계 시각 전후의 조향과 횡오차를 비교한다.",
+            "원인 확정은 개발자가 한다.",
+        ],
+        "artifacts": [
+            {"name": "관련 로그 및 그래프", "present": True},
+            {"name": "환경 Manifest", "present": True, "detail": document.get("environment")},
+            {"name": "재현 결과", "present": False},
+            {"name": "가설 및 실험 기록", "present": True},
+            {"name": "맵", "present": True, "detail": {"town": world_map.get("town"), "lanes": world_map.get("lanes"), "ego_route_points": len(world_map.get("ego_route") or []), "note": world_map.get("note")}},
+            {"name": "주변 차량", "present": bool(actors.get("available")), "detail": actors.get("note"), "actors": actors.get("actors")},
+        ],
+    }
 
 
 def _now() -> datetime:

@@ -1,0 +1,53 @@
+{
+  "clip": "camera/clip.mp4",
+  "frames": [
+    {
+      "t": 39.05,
+      "file": "camera/frames/t_39.05.jpg"
+    },
+    {
+      "t": 39.8,
+      "file": "camera/frames/t_39.80.jpg"
+    },
+    {
+      "t": 40.55,
+      "file": "camera/frames/t_40.55.jpg"
+    },
+    {
+      "t": 41.05,
+      "file": "camera/frames/t_41.05.jpg"
+    },
+    {
+      "t": 41.3,
+      "file": "camera/frames/t_41.30.jpg"
+    },
+    {
+      "t": 42.05,
+      "file": "camera/frames/t_42.05.jpg"
+    },
+    {
+      "t": 42.8,
+      "file": "camera/frames/t_42.80.jpg"
+    },
+    {
+      "t": 43.55,
+      "file": "camera/frames/t_43.55.jpg"
+    },
+    {
+      "t": 44.3,
+      "file": "camera/frames/t_44.30.jpg"
+    },
+    {
+      "t": 45.05,
+      "file": "camera/frames/t_45.05.jpg"
+    },
+    {
+      "t": 45.8,
+      "file": "camera/frames/t_45.80.jpg"
+    },
+    {
+      "t": 46.55,
+      "file": "camera/frames/t_46.55.jpg"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "investigation_capsule.v1",
+  "title": "Investigation Capsule",
+  "type": "object",
+  "required": [
+    "capsule_id",
+    "tenant_id",
+    "project_id",
+    "revision",
+    "status",
+    "owner",
+    "baseline_run_id",
+    "root_cause",
+    "failure_context",
+    "window",
+    "manifest",
+    "graph",
+    "initial_hypothesis",
+    "signals",
+    "signals_sha256",
+    "evidence",
+    "provenance"
+  ],
+  "properties": {
+    "revision": { "type": "integer", "minimum": 1 },
+    "root_cause": { "type": ["object", "null"] },
+    "initial_hypothesis": {
+      "type": "object",
+      "required": ["statement", "state"],
+      "properties": {
+        "state": { "enum": ["proposed", "testing", "supported", "rejected", "inconclusive"] }
+      }
+    }
+  }
+}

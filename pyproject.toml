@@ -1,27 +1,44 @@
 [project]
-name = "fts-sil-validation"
+name = "sil-failure-handoff"
 version = "0.1.0"
-description = "Course PoC: follow-the-sun SIL validation handoff. A proposal scaffold, not a verified 42dot system."
+description = "Demo scaffold for the SIL failure reproduction and handoff agent."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "fastapi==0.115.6",
+    "uvicorn==0.34.0",
+    "sqlalchemy==2.0.36",
     "pydantic==2.10.6",
+    "boto3==1.35.90",
+    "httpx==0.28.1",
+    "alembic==1.14.0",
+    "psycopg[binary]==3.2.3",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest==8.3.5",
+    "pytest==8.3.4",
+    "moto[s3]==5.0.28",
 ]
-
-[project.scripts]
-fts = "fts.cli:main"
+demo = [
+    "moto[s3,server]==5.0.28",
+]
 
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-where = ["src"]
+include = [
+    "sil_core*",
+    "sim_stack*",
+    "p0_capsule*",
+    "p1_investigation*",
+    "p2_verification*",
+    "p3_enterprise*",
+    "backend*",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]

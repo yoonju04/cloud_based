@@ -1,219 +1,194 @@
-# 42dot Follow-the-Sun SIL Validation Platform
+# SIL 실패 재현·인계 에이전트
 
-> **수업 프로젝트 제안의 로컬 PoC입니다.** 성능 수치는 없습니다. 42dot의 실제 로그, 모델, 내부 절차, 측정된 지연을 담고 있지 않습니다. 아키텍처와 지표는 제안이며, 구현·성능이 확인된 결과가 아닙니다.
+SIL에서 난 실패를, 로그를 통째로 넘기는 대신 **Investigation Capsule**로 묶어 개발팀이 재현과 원인 후보 조사부터 시작하게 하는 클라우드 데모 골격이다. 제품이 아니며, GPU도 AWS도 호출하지 않는다.
 
-한 지역 팀이 발견한 자율주행 모델의 실패를, 다른 지역 팀이 **추가 설명 없이** 재현하고, 원인 가설을 유지한 채, 다음 검증 단계로 넘길 수 있는가?
+기준 문서는 개념 초안 `SIL 실패 재현·인계 에이전트`(2026-12-03)다. AWS 6계층은 `architecture` 노트를 따른다. 캡슐 설계 PDF는 초안이 말하지 않는 데이터 모델(가설 상태의 `proposed`/`testing`, 실행 상태와 판정의 분리, 확정 전 `root_cause = null`, 리비전 불변)에만 쓴다. 둘이 다르면 개념 초안을 따른다. 설계 PDF의 MVP 우선순위는 쓰지 않고, 아래 P0–P3를 따른다.
 
-This repository is a course scaffold for that question. Korea finds a failure, seals a Validation Handoff Package, and the US side reruns it from that JSON alone. The runnable path is a deterministic local replay worker. CARLA and external SIL adapters are stubs. The Terraform under `infra/` is a proposal sketch and is not deployed.
+## 데모 시나리오
 
-## English summary
+AEB 끼어들기 #137. `REQ-AEB-012` "끼어든 차와 충돌하지 않을 것". 자차 60 km/h, 간격 12 m, 앞차 감속 6 m/s², 시드 4821. 합성 로그의 충돌은 **12.4초**. 심어 둔 버그는 판단 모듈이 "15 m 미만 + 급감속"에서 필요 감속 6.5 대신 **3.0**을 내는 것이다. 로컬 재현 스탠드인은 차량 간격이 조금 달라 **12.5초**, 3/3으로 같은 실패가 난다.
 
-42dot's Korean and US teams already have SIL simulation. This project does not replace that simulator. It proposes an AWS control plane that carries a failure from one site to the other: model checkpoint hashes, scenario and dataset version, seed, simulator version, container digest, safety profile and KPI rule version, the observed regression, log refs, a root-cause hypothesis with an uncalibrated confidence, the next tests, and job owner / state / lease / attempt id.
+## P0–P3
 
-End states are **Confirmed**, **No Material Regression**, **Inconclusive**, and **Not Evaluated**. Inconclusive must include follow-up tasks. A duplicate submit or an SQS redelivery must not commit a second result. The optional question-score / Ridge / logistic module can suggest review order and must not change the safety verdict.
+체크는 이 저장소의 로컬 데모에서 확인되는 범위다.
 
-The rainy-night intersection below is a **hypothetical** scene used to make the handoff concrete. It is not a 42dot incident.
+### P0 증거 추출과 Capsule
 
-## 문제
+방대한 로그 분석과 인계를 줄이는 단계. 로컬에서 끝까지 돈다.
 
-한국과 미국 팀은 시차가 있어, 한 팀이 실패를 찾은 뒤 다른 팀이 같은 실험을 잇기까지 맥락이 빠질 수 있습니다. 모델, 시나리오, 시드, 시뮬레이터, 컨테이너, 판정 규칙이 문장으로만 전달되면 받는 팀은 그것을 다시 물어봐야 합니다. 같은 작업을 두 번 내거나, 워커가 죽은 뒤 재시도하거나, 오래된 결과가 늦은 쓰기로 최신 결과를 덮으면 어떤 실행이 확정본인지 알 수 없습니다. 실행이 끝났다고 검증이 끝난 것은 아닙니다.
+- [x] 합성 실패 로그 (CARLA 실주행 대신 `sim_stack`)
+- [x] 모듈 의존 그래프: 센서·환경 → 인지 → 판단 → 제어 → 차량 → 요구사항
+- [x] 충돌 신호에서 상류 토픽을 역추적하고, 센서 시계를 시뮬 시계로 정렬
+- [x] 실패 앞 5초·뒤 2초 캡슐 JSON, 초기 가설(검증 전), `root_cause = null`
+- [x] 원본 로그와 캡슐을 S3 API에 저장 (Compose는 MinIO, `make demo`는 moto)
+- [x] 개발자 패키지와 15분 서명 URL
+- [ ] 실제 MCAP, 실제 CARLA
 
-이 저장소가 다루는 범위는 다섯 가지입니다.
+검증: 캡슐의 구간이 7.4–14.4초이고, `raw.camera`는 빠지며, 판단 이상이 초기 가설이 된다. `pytest tests/test_backtrace.py tests/test_api_flow.py::test_p0_writes_capsule_json_to_s3_and_leaves_root_cause_null`
 
-1. SIL 실행과 결과 수집 (로컬에서는 replay, CARLA/외부 SIL은 인터페이스만)
-2. 재현에 필요한 근거를 패키지로 고정
-3. 작업 상태와 소유권
-4. 시간대를 넘기는 후속 작업 인계
-5. 제3자가 패키지만으로 돌리는 재현 검사
+### P1 재현과 진단
 
-범위 밖: 시뮬레이터 자체를 새로 만드는 일, dSPACE 등 상용 SIL 대체, 실차 데이터 학습.
+실패를 재현하고 원인 후보를 가리는 단계. 에이전트는 결정적이다. Bedrock을 부르지 않는다.
 
-## 가상 시나리오: 비 오는 야간 교차로 보행자 (KR → US)
+- [x] 재현 에이전트: 해시 확인, 녹화 입력으로 판단 함수 재생, 기구학 재실행 3/3, 실행 오류와 재현 실패를 구분
+- [x] 재현 에이전트가 앞 10초를 A2A로 요청 → 로그 관리 에이전트가 정책 확인 후 revision 2
+- [x] 원인 분석 에이전트(오케스트레이터)와 인지·판단·제어·환경 협력 에이전트
+- [x] 가설 상태 `proposed`(검증 전) / `testing`(실험 중) / `supported`(지지) / `rejected`(기각) / `inconclusive`(미정)
+- [x] 실험의 실행 상태와 요구사항 판정(`pass` / `fail` / `invalid`)을 분리
+- [ ] esmini, Bedrock AgentCore
 
-**이 시나리오는 인계를 설명하기 위한 가상 사례입니다.** 실제 사고, 실제 로그, 실제 42dot 모델이 아닙니다. 장면 파라미터와 모델 거동은 패키지 안의 synthetic model card입니다. 신경망 가중치는 없습니다.
+검증: 재현 결과는 "12.4초 vs 12.5초, 3/3". 확장 뒤에는 환경 가설이 기각되고 판단은 검증 전으로 남는다. `pytest tests/test_api_flow.py tests/test_policy.py`
 
-| 단계 | 누가 | 무슨 일이 일어나는가 |
-| --- | --- | --- |
-| 1. 발견 | 한국 | 같은 시드·시나리오에서 모델 A(베이스라인)와 B(후보)를 실행한다. B는 가림이 풀린 뒤 제동이 늦어 충돌하고 차선을 벗어난다. A는 그렇지 않다. |
-| 2. 정리 | 제어 평면 | 결정론적 KPI를 계산하고, 환경과 로그 해시를 패키지에 고정한다. |
-| 3. 가설 | 한국 | 원인 가설을 적는다. 예: 가림 이후 인지·제동 지연. 확신도는 보정되지 않은 분석가 라벨이고, 갈라지지 않은 항목은 `unconfirmed`에 남긴다. |
-| 4. 배정 | 제어 평면 | 후속 시험(동일 조건 재현, 보행자 속도 1.6 m/s 변형)을 작업으로 등록하고 소유권을 넘긴다. 판정은 **Inconclusive**이며 후속 과제가 패키지 안에 있다. |
-| 5. 인수 | 미국 | 패키지 JSON만 입력으로 같은 실행을 재현하고, 패키지에 적힌 변형 시험을 돌린다. |
-| 6. 회신 | 한국 다음 주기 | 재현 fingerprint가 같고 변형 시험도 같은 규칙에서 material regression이면 판정은 **Confirmed**다. 이것은 회귀가 재현되었다는 뜻이지, 원인 가설이 증명되었다는 뜻이 아니다. |
+### P2 실험 검증
 
-`Confirmed`의 정의는 실험을 보기 전에 `src/fts/verdict.py`에 적혀 있습니다. 결과를 보고 기준을 바꾸지 않습니다.
+로그 분석만 하는 도구보다 원인 조사를 정확하게 하려는 단계. 여기부터는 인터페이스와 IaC이고, 데모만 로컬 스텁으로 끝까지 눌러 볼 수 있다.
 
-## 시스템이 질문에 답하는 방식
+- [x] 판단 모듈만 참조 버전으로 바꾸는 비교 실험 설계
+- [x] 개발자 승인 전에는 실행이 409. 토큰은 Step Functions `waitForTaskToken`과 같은 멈춤이다
+- [x] 로컬 기구학 스텁이 참조 판단으로 재실행하면 요구사항 `pass`, 가설은 지지. `root_cause`는 그대로 null
+- [x] 인계 카드: 확인된 사실, 불확실성, 남은 일
+- [x] ASL에 데이터 승인과 GPU 승인 두 곳의 `waitForTaskToken`
+- [ ] AWS Batch GPU (CARLA + 스택 + 사이드카), Step Functions 실제 실행
 
-재현에 필요한 것은 패키지 필드뿐입니다. 시나리오 카탈로그(`src/fts/scenarios/`)는 한국이 **처음** 실행을 만들 때만 씁니다. 미국 경로(`src/fts/receive.py`)와 제3자 검사(`src/fts/reproduce.py`)는 그 모듈을 가져오지 않습니다.
+검증: 승인 없이 실행하면 409. `pytest tests/test_runner.py tests/test_asl.py`
 
-| 질문의 한 조각 | 패키지 / 제어 평면이 하는 일 |
-| --- | --- |
-| 추가 설명 없이 재현 | 모델 카드 해시, 시나리오 파라미터와 그 해시, 시드, 시뮬레이터 버전, 컨테이너 다이제스트, KPI 규칙 버전. replay 워커는 이 값이 자기 구현과 다르면 실행을 거절한다. |
-| 원인 가설을 유지 | `root_cause.statement`, 보정되지 않았다고 못 박은 `confidence`, `unconfirmed` 목록. 판정이 Confirmed여도 가설은 미확정으로 남는다. |
-| 다음 검증으로 넘김 | `recommended_next_tests`는 시드와 파라미터 override를 포함해 그 파일만으로 실행된다. Inconclusive는 후속 과제가 비어 있으면 스키마가 거절한다. |
-| 결과를 두 번 확정하지 않음 | Job 상태 기계, lease/heartbeat, `version` 조건부 쓰기, 멱등 키. `commit_count`는 0에서 1로 한 번만 올라간다. |
+### P3 기업 연동
 
-## 아키텍처
+- [ ] SIMPHERA, PrivateLink, 고객별 IAM/KMS, Jira·Slack·IDE
+- 테넌트 칸과 토픽 정책은 P1 데모 표로만 있다
+- 검증: `POST /api/v1/integrations/simphera/events` 와 권한 API가 501
+
+## 여섯 계층
 
 ```mermaid
 flowchart LR
-  subgraph teams [Regional teams]
-    KR[KR team]
-    US[US team]
+  subgraph L1 [1 고객 연동 P3]
+    SIL[SIMPHERA / CARLA]
+    COLLAB[Jira / Slack]
   end
-  subgraph plane [Validation control plane]
-    PLAN[Test planning]
-    STATE[Job state and lease]
-    HAND[Handoff]
+  subgraph L2 [2 오케스트레이션 P2]
+    APIGW[API Gateway]
+    EB[EventBridge]
+    SQS[SQS + DLQ]
+    SFN[Step Functions]
   end
-  subgraph adapters [Execution adapter]
-    API[submit / status / fetch-results]
+  subgraph L3 [3 에이전트]
+    LOG[로그 관리 에이전트 P0]
+    POL[정책 브로커 P1]
+    REPRO[재현 에이전트 P1]
+    DIAG[원인 분석 에이전트 P1]
   end
-  subgraph workers [Workers]
-    REPLAY[Replay worker - runs locally]
-    CARLA[CARLA stub]
-    SIL[External SIL stub]
+  subgraph L4 [4 시뮬레이션 P2]
+    BATCH[Batch GPU 스텁]
   end
-  subgraph evidence [Evidence and evaluation]
-    KPI[Deterministic KPI]
-    STORE[Evidence refs]
-    PKG[Validation Handoff Package]
+  subgraph L5 [5 데이터]
+    S3[S3 + KMS]
+    RDS[RDS Postgres]
   end
-
-  KR --> PLAN
-  US --> PLAN
-  PLAN --> STATE
-  STATE --> API
-  API --> REPLAY
-  API --> CARLA
-  API --> SIL
-  REPLAY --> KPI
-  KPI --> STORE
-  STORE --> PKG
-  STATE --> HAND
-  PKG --> US
-  PKG --> KR
+  subgraph L6 [6 화면]
+    WEB[Next.js]
+    API[FastAPI]
+  end
+  SIL --> APIGW --> EB --> SQS --> SFN
+  SFN --> LOG --> S3
+  LOG --> REPRO --> DIAG
+  REPRO -->|A2A| POL
+  POL --> LOG
+  SFN --> BATCH
+  WEB --> API
+  API --> RDS
+  API --> S3
+  DIAG --> COLLAB
 ```
 
-```mermaid
-stateDiagram-v2
-  [*] --> QUEUED
-  QUEUED --> LEASED: claim
-  LEASED --> RUNNING: start
-  RUNNING --> RESULTS_PENDING: record results
-  RESULTS_PENDING --> COMMITTED: commit once
-  COMMITTED --> HANDED_OFF: handoff
-  LEASED --> QUEUED: release or lease expiry
-  RUNNING --> QUEUED: retryable failure or expiry
-  RESULTS_PENDING --> QUEUED: lease expiry voids the attempt
-  RUNNING --> FAILED: non-retryable failure
-  HANDED_OFF --> [*]
-  FAILED --> [*]
-```
-
-로컬 실행 경로는 replay 워커입니다. CARLA와 외부 SIL은 같은 `submit / status / fetch-results` 인터페이스를 구현하지만 로그를 만들어내지 않고 **Not Evaluated**만 반환합니다. 점 질량 운동학은 차량 동역학이나 CARLA가 아닙니다.
-
-## AWS 서비스 매핑
-
-아래는 제안된 제어 평면입니다. 이 저장소의 실행 가능한 대응물이 오른쪽에 있습니다. `infra/terraform/`은 스케치이며 배포하지 않습니다.
-
-| 역할 | AWS | 이 PoC |
+| 계층 | 데모에서 도는 것 | 아직 스케치인 것 |
 | --- | --- | --- |
-| 상태 흐름 | Step Functions | `src/fts/jobs/control.py` 상태 기계. ASL 초안은 `infra/terraform/statemachine.asl.json` |
-| 작업 전달 | SQS | 스케치. 최소 한 번 전달이므로 소비자는 멱등 키가 필요하다 |
-| 조건부 상태, lease, 재시도 기록 | DynamoDB | `DynamoShape` 인터페이스와 메모리/파일 백엔드. AWS 자격 증명은 읽지 않는다 |
-| 로그, 패키지, 불변 산출물 | S3 | 로컬 JSON과 `repo://` URI, 내용 해시 |
-| Worker | ECS 또는 Batch | 로컬 replay. ECS desired count 0, Batch 큐 DISABLED로 스케치만 |
-| 지표 | CloudWatch | 수식만 정의. 알람 리소스는 스케치 |
-| 권한 | IAM | 제어 평면 / 워커 / 읽기 전용 감사 역할 스케치 |
+| 1 고객 연동 | 합성 실패를 `POST /api/v1/demo/aeb-137`로 넣는다 | PrivateLink, SIMPHERA, Jira/Slack (`p3_enterprise`, `infra/.../01_integration`) |
+| 2 오케스트레이션 | API가 ASL 상태 이름을 감사 로그에 남긴다 | API Gateway, EventBridge, SQS, Step Functions (`infra/.../02_orchestration`) |
+| 3 에이전트 | 역추적, 결정적 재현·진단, 정책 브로커 | Fargate/Lambda 자리 (`infra/.../03_agentic`) |
+| 4 시뮬레이션 | 순수 함수로 판단만 교체 | Batch 멀티 컨테이너 (`p2_verification/containers`, `04_simulation`) |
+| 5 데이터 | SQLite 또는 Postgres 메타데이터, S3에 캡슐 | RDS Multi-AZ, 테넌트 KMS, Glacier IR 30일, CloudTrail (`05_data_security`) |
+| 6 화면 | Next.js + FastAPI | CloudFront, WAF, ALB, Fargate (`06_presentation`) |
 
-SQS는 같은 메시지를 두 번 줄 수 있습니다. 확정은 `commit_count == 0`인 조건부 쓰기와 멱등 키로 한 번만 일어납니다. 같은 키의 재전송은 이미 확정된 작업을 돌려주고, 다른 키는 `AlreadyCommitted`로 거절합니다. 만료된 attempt의 결과는 커밋되지 않습니다.
+## 폴더
 
-## 지표와 수식
+| 경로 | 역할 |
+| --- | --- |
+| `sim_stack/` | 끼어들기 기구학과 판단 버그/참조 함수. CARLA가 아니다 |
+| `p0_capsule/` | 로그 관리 에이전트의 정렬, 역추적, 캡슐 JSON, S3 |
+| `p1_investigation/` | 재현 에이전트, 원인 분석 에이전트, 결정적 정책 브로커 |
+| `p2_verification/` | 승인 게이트가 쓰는 실행기, 인계 카드, ASL 상태 이름, Batch JSON |
+| `p3_enterprise/` | SIMPHERA·고객 권한·알림 포트. 호출하면 미구현 |
+| `sil_core/` | 테이블, 가설 전이, `root_cause` 가드 |
+| `backend/` | FastAPI. 화면이 누르는 흐름 |
+| `apps/web/` | 캡슐 목록, 작업공간, A2A, 인계 |
+| `schemas/` | 캡슐·A2A·인계 카드 JSON 스키마 |
+| `fixtures/aeb_cutin_137/` | 시나리오 설명. 신호는 실행할 때 생성 |
+| `alembic/` | 메타데이터 리비전. 데모 기동도 `create_all`로 같은 모델을 만든다 |
+| `infra/terraform/stacks/` | 계층별 Terraform. 적용하지 않는다 |
+| `infra/terraform/statemachines/investigation.asl.json` | `waitForTaskToken` 두 곳 |
 
-비교 대상은 세 가지로 제안되어 있습니다. **Baseline A**는 수동 파일·메시지 인계, **Baseline B**는 공유 저장만, **Proposed**는 패키지 + 상태 제어 + 인계입니다. 실험은 아직 없습니다. 아래 수식을 만족하는 측정값은 이 저장소에 없습니다. `src/fts/metrics.py`는 수식만 계산하고, 비용 항이 하나라도 비어 있으면 비용을 만들지 않습니다.
+개념 초안의 에이전트와 코드:
 
-- 재현 성공률 = 목표 조건 재실행 성공 수 / 총 재현 시도 수
-- 중복 결과 확정률 = 동일 논리 Job의 중복 확정 결과 수 / 전체 확정 결과 수
-- 인계 완료 시간 = 다음 팀의 첫 유효 실행 시작 시각 − 이전 팀의 패키지 확정 시각
-- 작업 누락률 = 미등록·미승계 후속 작업 수 / 전체 인계 대상 작업 수
-- 운영 비용 = Worker 계산 + 스토리지 + 데이터 이동 + 관리 서비스
-- 회귀 검증 완료 시간 = 사전 정의 판정 상태 확정 시각 − 실패 발견 시각
-
-데모가 터미널에 찍는 거리나 fingerprint는 이 가상 장면을 다시 돌린 출력입니다. 성공률이나 지연의 측정값이 아닙니다.
-
-## 패키지
-
-스키마 버전은 `fts.handoff.v1`입니다. 모델은 `src/fts/domain/package.py`, JSON Schema는 `schema/handoff.package.v1.schema.json`입니다.
-
-내용 해시는 `content_hash` 필드를 뺀 정규화 JSON의 SHA-256입니다. 키 순서는 해시에 영향을 주지 않습니다. 예시 패키지:
-
-- `examples/handoff/kr_discovery.json` — 한국 발견. 판정 Inconclusive. 후속 과제 두 개.
-- `examples/handoff/us_return.json` — 미국이 재현과 변형 시험을 기록하고 Confirmed로 회신. `parent_content_hash`로 한국 패키지를 가리킨다.
-
-KPI 규칙 버전 `kpi-rules-2026.11-draft`의 material regression은 다음 중 하나입니다. 기준선 A에는 없고 후보 B에 있는 충돌, 마찬가지로 새로 생긴 차선 이탈, 최소 거리가 규칙의 안전 거리보다 짧으면서 0.5 m를 초과해 줄어든 경우. 차선 폭은 시나리오 기하이며 로그에 들어 있습니다. 충돌 거리는 점 질량 근사 0.75 m입니다. 차량 다각형이 아닙니다.
-
-## 구현 단계
-
-| 단계 | 제안 | 이 저장소 |
-| --- | --- | --- |
-| 1. Worker PoC | CARLA에서 A/B 비교와 로그 | replay 워커가 결정론적으로 동작. CARLA는 스텁 |
-| 2. Handoff package | 스키마, 해시, 제3자 재현 | 스키마, 봉인, 예시, `fts repro` |
-| 3. 분산 제어 | 중복 요청, 재시도, 소유권 | 로컬 상태 기계와 DynamoDB 형태 인터페이스. 중복 확정 0은 테스트로 잠근 불변 조건이지, 운영에서 측정한 비율이 아니다 |
-| 4. KR/US 운영 모의 | 시차 인계와 누락 측정 | `fts demo` 한 건의 스크립트. 누락률을 측정하지 않았다 |
-| 5. 평가 확장 | 수동/자동 인계 비교, Laya/Jev | 선택 모듈만. 이름과 질문 수는 미확정. 안전 판정을 바꾸지 않는다 |
-
-## 저장소 지도
-
-```
-src/fts/domain/        패키지 스키마와 해시
-src/fts/jobs/          상태, lease, 멱등 키, 메모리/파일 저장
-src/fts/adapters/      replay, CARLA 스텁, 외부 SIL 스텁
-src/fts/kpi/           결정론적 평가
-src/fts/scenarios/     한국 최초 실행용 카탈로그. 수신 경로는 사용하지 않음
-src/fts/receive.py     미국 팀. 입력은 패키지 JSON
-src/fts/reproduce.py   제3자 재현 검사
-src/fts/extension/     선택적 검토 우선순위
-src/fts/metrics.py     지표 수식
-examples/handoff/      봉인된 예시 패키지
-infra/terraform/       배포하지 않는 IaC 스케치
-docs/ai_evaluation_extension.md
-```
+- **로그 관리 에이전트** — `p0_capsule`이 캡슐을 만들고, A2A가 허용되면 새 리비전을 붙인다
+- **재현 에이전트** — `p1_investigation/reproduction.py`
+- **원인 분석 에이전트** — `p1_investigation/diagnosis.py` (인지·판단·제어·환경)
+- **근거 검증·인계** — `p2_verification/handoff.py`
+- **정책 브로커** — `p1_investigation/policy.py`. LLM이 아니다. 아키텍처의 송신측 권한 검사다
 
 ## 실행
 
-한 줄로 데모를 돌립니다. 가상환경을 만들고 패키지를 설치한 뒤, 한국 발견부터 미국 회신까지 실행하고 방금 쓴 패키지를 다시 검사합니다.
+Python 3.11+ 와 Node 22.
 
 ```bash
+python3 -m pip install -e ".[dev,demo]"
+cd apps/web && npm install && cd ../..
 bash scripts/demo.sh
 ```
 
-이미 설치되어 있다면:
+브라우저에서 <http://127.0.0.1:3000>. "AEB #137 캡슐 만들기" 다음 작업공간에서 **재현 에이전트 → 원인 분석 → GPU 재실행 승인 → 비교 실험 실행 → 인계 카드** 순서로 누른다. A2A 화면에서 `raw.camera`는 승인 대기, 기록에 없는 맵은 승인해도 바이트가 없다.
+
+`scripts/demo.sh`는 포트 9000에 S3 API(moto)를 띄운다. Docker가 있으면 MinIO와 Postgres로 같은 API를 띄울 수 있다.
 
 ```bash
-python -m fts demo
-python -m fts repro examples/handoff/kr_discovery.json
-python -m fts repro examples/handoff/us_return.json
-pytest
+docker compose up --build
 ```
 
-`fts demo`는 `var/demo/`에 패키지를 씁니다. 커밋된 예시는 같은 각본을 `repo://examples` URI로 봉인한 것입니다. URI가 다르면 content hash도 다릅니다. fingerprint 일치는 둘 다에서 확인합니다.
+Compose의 서명 URL은 브라우저가 `localhost:9000`으로 열도록 `S3_PUBLIC_ENDPOINT_URL`을 쓴다. 이 환경에서는 Docker 없이 moto 경로만 확인했다.
 
-Python 3.11 이상. 의존성은 `pyproject.toml`에 고정되어 있습니다.
+테스트:
 
-## 미확인 사항
+```bash
+pytest -q
+```
 
-다음을 이 저장소의 사실처럼 적지 않습니다.
+Terraform은 계층마다 `terraform init -backend=false && terraform validate` 만 한다. AWS에 적용하지 않는다.
 
-- 42dot 내부 인계 절차
-- 사용 중인 SIL 공급업체
-- dSPACE 연동 권한과 API
-- 실제 지역 간 지연 수치
-- Laya / Jev 또는 그 밖의 안전 평가 모델의 성능
-- 다중 질문의 개수와 문항 (제안서는 예를 들어 25개를 언급합니다. 이 PoC의 문항은 8개이며 예시입니다)
-- 운영 비용과 세 baseline의 비교 수치
+## 구현과 스텁
 
-상용 SIL 연결은 API와 라이선스에 따라 달라집니다. 외부 어댑터는 그 확인 전에는 호출하지 않습니다.
+| | 로컬 데모 | 없는 것 |
+| --- | --- | --- |
+| 실패 로그 | 결정적 기구학, MCAP처럼 보이는 JSON | CARLA, 실제 MCAP |
+| 역추적·그래프·시계 정렬 | 의존 그래프를 걷는다 | — |
+| 객체 저장 | boto3 → MinIO 또는 moto. 15분 서명 | 고객 버킷, KMS |
+| 메타데이터 | SQLAlchemy. 리비전·스냅샷·감사는 수정 불가 | 운영 RDS |
+| 재현·진단 | 규칙. 정답은 로그 안에 있다 | Bedrock, esmini |
+| 정책 | 토픽 표. 표준/기밀/미기록/테넌트/역할 | 고객 IAM |
+| GPU 재실행 | 참조 판단 함수. 응답에 `local-stub` | Batch, GPU |
+| 승인 | DB의 task token. 없으면 409 | Step Functions 실행 |
+| 인계 | 카드 JSON | Jira, Slack, IDE |
+| SIMPHERA | 501 | PrivateLink |
 
-출처로 삼은 팀 초안: 「cloud수업 update내용(10.31)」, 「자율주행 AI SIL 검증 오케스트레이션 기획 정리」, 「10 23 feedback」. 그 초안의 문제 설정은 검증된 고객 사실이 아니라 제안용 가설입니다.
+판정 `fail`은 요구사항이 깨졌다는 뜻이다. 재현 실험의 `fail`은 충돌이 다시 났다는 뜻이지, 재현이 실패했다는 뜻이 아니다. 재현 실패와 해시 불일치(실행 오류)는 재현 결과 필드로 구분한다.
+
+`root_cause`는 에이전트가 채우지 않는다. 인계 화면에서 개발자가 확인을 켜야 하고, 가설이 지지 상태일 때만 기록된다.
+
+## 데이터 모델 한 줄
+
+캡슐 신원은 바뀌고, 리비전과 환경 스냅샷은 불변이다. 추가 자료는 다음 리비전이다. 가설은 위의 다섯 상태. 실험은 `execution_status`와 `verdict`가 따로다. 자세한 칸은 `docs/data-model.md`.
+
+## 테스트가 잠그는 것
+
+- 정책: 허용 시 TTL 900초, 기밀·미기록·범위 밖은 승인, 테넌트·역할·시간 오류는 거절
+- P0: 그래프가 간선을 따르고, 캡슐 JSON이 S3 키 `demo/{id}/rev/1/capsule.json`에 있다
+- 흐름: 재현 → revision 2(리비전 1은 그대로) → 진단 → 무승인 실행 409 → 승인 → `pass` → `root_cause`는 null → 인계 카드 → 개발자 확정

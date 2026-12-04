@@ -1,23 +1,23 @@
 import pytest
+from fastapi.testclient import TestClient
+from moto import mock_aws
 
-from fts.jobs.clock import FakeClock, SequenceIds
-from fts.jobs.control import JobService
-from fts.jobs.store import FileStore, MemoryStore
-
-
-@pytest.fixture(params=["memory", "file"])
-def store(request, tmp_path):
-    if request.param == "memory":
-        return MemoryStore()
-    return FileStore(tmp_path / "control-plane.json")
+from backend.app import create_app
+from backend.settings import Settings
 
 
 @pytest.fixture
-def clock():
-    return FakeClock()
-
-
-@pytest.fixture
-def jobs(store, clock):
-    return JobService(store, clock, SequenceIds(), lease_ttl_s=10.0)
-
+def client():
+    with mock_aws():
+        settings = Settings(
+            database_url="sqlite://",
+            s3_endpoint_url=None,
+            s3_public_endpoint_url=None,
+            s3_access_key="testing",
+            s3_secret_key="testing",
+            s3_bucket="sil-capsules",
+            s3_region="us-east-1",
+        )
+        app = create_app(settings)
+        with TestClient(app) as test_client:
+            yield test_client

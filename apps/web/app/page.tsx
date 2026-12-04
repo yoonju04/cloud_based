@@ -25,7 +25,7 @@ export default function HomePage() {
     setBusy(true);
     setError(null);
     try {
-      const created = await api<{ capsule: CapsuleSummary }>("/api/v1/demo/aeb-137", {
+      const created = await api<{ capsule: CapsuleSummary }>("/api/v1/demo/carla-run", {
         method: "POST",
         body: JSON.stringify({ tenant_id: "demo", project_id: "aeb" }),
       });
@@ -41,13 +41,12 @@ export default function HomePage() {
       <section>
         <h1>실패를 넘기는 자리에서 조사가 시작된다</h1>
         <p className="lead muted">
-          SIL 로그 관리 에이전트가 관련 신호만 묶어 Investigation Capsule로 만들고,
-          개발 쪽 재현 에이전트와 원인 분석 에이전트가 그 캡슐을 이어 받는다.
-          이 화면의 사례는 AEB 끼어들기 #137, REQ-AEB-012, t=12.4초 충돌이다.
+          샘플은 SIL_HACKATHON의 실제 CARLA 런이다. Town10에서 MPC 조향에 drift가 실렸고,
+          프로세스는 예외 없이 끝났지만 t=41.05초에 LQR로 인계됐다. 전방 화면은 그 런의 카메라다.
         </p>
         <div className="row">
           <button className="btn primary" data-testid="create-capsule" onClick={createCapsule} disabled={busy}>
-            {busy ? "만드는 중…" : "AEB #137 캡슐 만들기"}
+            {busy ? "만드는 중…" : "CARLA 런으로 캡슐 만들기"}
           </button>
         </div>
         {error && <p className="error">{error}</p>}

@@ -1,0 +1,22 @@
+{
+  "run_id": "R00-0006-drift",
+  "scenario_id": "R00-0006-drift",
+  "sample": true,
+  "label": "샘플. SIL_HACKATHON inter_final result_10의 실제 CARLA 런. 이 폴더에는 recorder 로그가 없다.",
+  "upstream": "yoonju04/SIL_HACKATHON inter_final result/result_10/runs/R00-0006-drift",
+  "town": "Town10HD_Opt",
+  "route_id": "0",
+  "seed": 17,
+  "controller": "supervised",
+  "planner": "pdm",
+  "fault_mode": "drift",
+  "fault_start_s": 38.02,
+  "fault_duration_s": 500.0,
+  "fault_magnitude": 0.0457,
+  "tire_friction_scale": 0.8,
+  "weather_id": "26",
+  "carla": "0.9.15",
+  "reproduction": "기록 1회",
+  "finished_without_exception": true,
+  "route_score": 40.64
+}

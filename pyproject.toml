@@ -37,6 +37,7 @@ include = [
     "p2_verification*",
     "p3_enterprise*",
     "backend*",
+    "carla_capture*",
 ]
 
 [tool.pytest.ini_options]

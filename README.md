@@ -6,7 +6,9 @@ SIL에서 난 실패를, 로그를 통째로 넘기는 대신 **Investigation Ca
 
 ## 데모 시나리오
 
-AEB 끼어들기 #137. `REQ-AEB-012` "끼어든 차와 충돌하지 않을 것". 자차 60 km/h, 간격 12 m, 앞차 감속 6 m/s², 시드 4821. 합성 로그의 충돌은 **12.4초**. 심어 둔 버그는 판단 모듈이 "15 m 미만 + 급감속"에서 필요 감속 6.5 대신 **3.0**을 내는 것이다. 로컬 재현 스탠드인은 차량 간격이 조금 달라 **12.5초**, 3/3으로 같은 실패가 난다.
+화면의 캡슐은 CARLA 런이다. origin에 `tecs-run` 브랜치는 없고, 같은 스택은 `inter_final` (`e4a35e5`)의 `pipeline/08_carla_paired_run/av_stack`에 있다. 그 코드의 MPC→LQR 인계와 drift 주입을 `carla_capture/vendor`로 가져왔다.
+
+샘플은 그 저장소 `result_10`의 **R00-0006-drift**다. Town10HD_Opt, 시드 17, t=38.02s부터 MPC 조향에 drift 0.0457 rad/s. 프로세스는 예외 없이 끝났고 경로 점수는 40.64다. 충돌 목록은 비어 있다. t=41.05s에 횡오차가 0.6 m를 넘겨 감독기가 LQR로 넘긴다. 전방 프레임과 클립은 그 런의 카메라다. 이 샘플에는 레코더 파일과 주변 차량 궤적이 없다. PC에서 `run_capture.ps1`을 돌리면 그 칸이 채워진다.
 
 ## P0–P3
 
@@ -16,28 +18,27 @@ AEB 끼어들기 #137. `REQ-AEB-012` "끼어든 차와 충돌하지 않을 것".
 
 방대한 로그 분석과 인계를 줄이는 단계. 로컬에서 끝까지 돈다.
 
-- [x] 합성 실패 로그 (CARLA 실주행 대신 `sim_stack`)
-- [x] 모듈 의존 그래프: 센서·환경 → 인지 → 판단 → 제어 → 차량 → 요구사항
-- [x] 충돌 신호에서 상류 토픽을 역추적하고, 센서 시계를 시뮬 시계로 정렬
-- [x] 실패 앞 5초·뒤 2초 캡슐 JSON, 초기 가설(검증 전), `root_cause = null`
-- [x] 원본 로그와 캡슐을 S3 API에 저장 (Compose는 MinIO, `make demo`는 moto)
-- [x] 개발자 패키지와 15분 서명 URL
-- [ ] 실제 MCAP, 실제 CARLA
+- [x] CARLA 런 폴더에서 틱 로그와 전방 프레임으로 캡슐을 만든다 (`fixtures/carla_r00_0006_drift`)
+- [x] 신호 카탈로그. 기본 레인은 횡오차, 제어기가 본 횡오차, 브레이크, 적용 조향
+- [x] 인계 시각 전후 창, 의심 구간, `root_cause = null`
+- [x] 캡슐 JSON을 S3 API에 저장. 프레임은 런 폴더에서 그대로 연다
+- [ ] 이 데모 머신에서 CARLA를 실행 (GPU 없음). 녹화 스크립트는 Windows용
 
-검증: 캡슐의 구간이 7.4–14.4초이고, `raw.camera`는 빠지며, 판단 이상이 초기 가설이 된다. `pytest tests/test_backtrace.py tests/test_api_flow.py::test_p0_writes_capsule_json_to_s3_and_leaves_root_cause_null`
+검증: 실패 시각 41.05s, 우선 모듈 Planning, 카메라 JPEG가 실제 런 프레임. `pytest tests/test_carla_extract.py tests/test_api_flow.py`
 
 ### P1 재현과 진단
 
 실패를 재현하고 원인 후보를 가리는 단계. 에이전트는 결정적이다. Bedrock을 부르지 않는다.
 
-- [x] 재현 에이전트: 해시 확인, 녹화 입력으로 판단 함수 재생, 기구학 재실행 3/3, 실행 오류와 재현 실패를 구분
+- [x] CARLA 캡슐은 종료 코드로 재현하지 않는다. 다시 돌리려면 PC의 `run_capture.py`
+- [x] 기구학 재현 에이전트(`p1_investigation/reproduction.py`)는 예전 합성 로그용으로 남아 있다
 - [x] 재현 에이전트가 앞 10초를 A2A로 요청 → 로그 관리 에이전트가 정책 확인 후 revision 2
 - [x] 원인 분석 에이전트(오케스트레이터)와 인지·판단·제어·환경 협력 에이전트
 - [x] 가설 상태 `proposed`(검증 전) / `testing`(실험 중) / `supported`(지지) / `rejected`(기각) / `inconclusive`(미정)
 - [x] 실험의 실행 상태와 요구사항 판정(`pass` / `fail` / `invalid`)을 분리
 - [ ] esmini, Bedrock AgentCore
 
-검증: 재현 결과는 "12.4초 vs 12.5초, 3/3". 확장 뒤에는 환경 가설이 기각되고 판단은 검증 전으로 남는다. `pytest tests/test_api_flow.py tests/test_policy.py`
+검증: 기록된 신호에 없는 `lead_distance_m`은 승인해도 바이트가 없고, 기록된 `measured_speed_mps`는 15분 URL과 revision 2다. 리비전 1은 그대로다. `pytest tests/test_api_flow.py tests/test_policy.py`
 
 ### P2 실험 검증
 
@@ -103,7 +104,7 @@ flowchart LR
 
 | 계층 | 데모에서 도는 것 | 아직 스케치인 것 |
 | --- | --- | --- |
-| 1 고객 연동 | 합성 실패를 `POST /api/v1/demo/aeb-137`로 넣는다 | PrivateLink, SIMPHERA, Jira/Slack (`p3_enterprise`, `infra/.../01_integration`) |
+| 1 고객 연동 | CARLA 런 폴더를 `POST /api/v1/demo/carla-run`으로 넣는다 | PrivateLink, SIMPHERA, Jira/Slack (`p3_enterprise`, `infra/.../01_integration`) |
 | 2 오케스트레이션 | API가 ASL 상태 이름을 감사 로그에 남긴다 | API Gateway, EventBridge, SQS, Step Functions (`infra/.../02_orchestration`) |
 | 3 에이전트 | 역추적, 결정적 재현·진단, 정책 브로커 | Fargate/Lambda 자리 (`infra/.../03_agentic`) |
 | 4 시뮬레이션 | 순수 함수로 판단만 교체 | Batch 멀티 컨테이너 (`p2_verification/containers`, `04_simulation`) |
@@ -114,7 +115,9 @@ flowchart LR
 
 | 경로 | 역할 |
 | --- | --- |
-| `sim_stack/` | 끼어들기 기구학과 판단 버그/참조 함수. CARLA가 아니다 |
+| `carla_capture/` | CARLA 0.9.15 녹화, 신호 추출, vendored MPC→LQR |
+| `fixtures/carla_r00_0006_drift/` | 실제 CARLA 샘플 런. 레코더 파일은 없다 |
+| `sim_stack/` | 예전 기구학 스탠드인. 데모 캡슐은 더 이상 이걸 쓰지 않는다 |
 | `p0_capsule/` | 로그 관리 에이전트의 정렬, 역추적, 캡슐 JSON, S3 |
 | `p1_investigation/` | 재현 에이전트, 원인 분석 에이전트, 결정적 정책 브로커 |
 | `p2_verification/` | 승인 게이트가 쓰는 실행기, 인계 카드, ASL 상태 이름, Batch JSON |
@@ -146,7 +149,19 @@ cd apps/web && npm install && cd ../..
 bash scripts/demo.sh
 ```
 
-브라우저에서 <http://127.0.0.1:3000>. "AEB #137 캡슐 만들기" 다음 작업공간에서 **재현 에이전트 → 원인 분석 → GPU 재실행 승인 → 비교 실험 실행 → 인계 카드** 순서로 누른다. A2A 화면에서 `raw.camera`는 승인 대기, 기록에 없는 맵은 승인해도 바이트가 없다.
+브라우저에서 <http://127.0.0.1:3000>. **CARLA 런으로 캡슐 만들기**를 누르면 Overview / Signal Trace / Diagnosis / Experiments / Handoff 탭이 열린다. 기본 런은 샘플이다. 자기 PC에서 만든 폴더를 쓰려면 API를 띄우기 전에 `CARLA_RUN_DIR`을 그 폴더로 둔다.
+
+### Windows에서 새 런 녹화
+
+CARLA 0.9.15를 먼저 켠다. `C:\Users\omen\CARLA_0.9.15\CarlaUE4.exe`.
+
+```powershell
+cd <이 저장소>
+powershell -ExecutionPolicy Bypass -File .\carla_capture\run_capture.ps1 -CarlaRoot C:\Users\omen\CARLA_0.9.15 -Out .\runs\run_137
+$env:CARLA_RUN_DIR = (Resolve-Path .\runs\run_137)
+```
+
+스크립트는 `client.start_recorder('run_137.log', additional_data=True)`로 레코더를 열고, 전방 RGB를 프레임으로 남기고, MPC/LQR가 내는 조향·횡오차·브레이크·목표 속도를 틱마다 적는다. 맵 경로와 주변 차량 위치도 같이 쓴다. 끝난 뒤 `python -m carla_capture.extract .\runs\run_137`로 `capsule.json`을 만든다. 예외 없이 끝나도 차는 차선을 벗어날 수 있다.
 
 `scripts/demo.sh`는 포트 9000에 S3 API(moto)를 띄운다. Docker가 있으면 MinIO와 Postgres로 같은 API를 띄울 수 있다.
 
@@ -168,7 +183,7 @@ Terraform은 계층마다 `terraform init -backend=false && terraform validate` 
 
 | | 로컬 데모 | 없는 것 |
 | --- | --- | --- |
-| 실패 로그 | 결정적 기구학, MCAP처럼 보이는 JSON | CARLA, 실제 MCAP |
+| 실패 로그 | 샘플은 실제 CARLA 틱·전방 프레임. 새 런은 `run_capture.py` | 이 머신에서 CARLA 실행, 샘플의 레코더 파일 |
 | 역추적·그래프·시계 정렬 | 의존 그래프를 걷는다 | — |
 | 객체 저장 | boto3 → MinIO 또는 moto. 15분 서명 | 고객 버킷, KMS |
 | 메타데이터 | SQLAlchemy. 리비전·스냅샷·감사는 수정 불가 | 운영 RDS |

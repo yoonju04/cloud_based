@@ -17,6 +17,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           <span className="mono muted">aeb</span>
           <nav>
             <Link href="/">Inbox</Link>
+            <Link href="/latency">Latency</Link>
           </nav>
           <span className="who mono">dev.planner</span>
         </header>

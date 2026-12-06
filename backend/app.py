@@ -124,6 +124,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="media not found")
         return FileResponse(target)
 
+    @app.get("/api/v1/latency", tags=["P1"])
+    def latency_reports():
+        import json as _json
+
+        from our_product.latency_report import METRICS, summarise
+
+        folder = Path(__file__).resolve().parents[1] / "var" / "latency"
+        reports = []
+        for path in sorted(folder.glob("*.json")) if folder.exists() else []:
+            try:
+                reports.append({"file": path.name, **summarise(_json.loads(path.read_text(encoding="utf-8")))})
+            except (ValueError, KeyError):
+                continue
+        return {"metrics": [{"key": k, "label": label} for k, label, _ in METRICS], "reports": reports}
+
     @app.post("/api/v1/demo/cloud-sil", tags=["P0"])
     def demo_cloud_sil(body: IngestBody | None = None):
         payload = body or IngestBody()

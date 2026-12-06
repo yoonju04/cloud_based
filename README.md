@@ -200,6 +200,18 @@ py -m evaluation.scenario_runner --timeline var\capsules\capsule_RUN_xxx\executi
 
 **한계**: 지금 "클라우드"는 실제 AWS CARLA가 아니라 esmini에 클라우드 부하 워크로드를 건 대역이다. CARLA adapter가 같은 텔레메트리 기록기로 실제 타이밍을 남기면 그걸로 바꾼다. 부하 구간(9.55–10.95s)과 판단 임계값은 "로컬은 여유 있게 통과, 부하에선 접촉"이 되도록 맞춘 값이다. 레이턴시 숫자도 측정값이 아니라 워크로드가 만든 값이다. 실측하려면 모듈을 별도 프로세스로 띄우고 같은 기록기로 로컬·클라우드 분포(p50/p95/p99)를 비교해야 한다.
 
+### 레이턴시 실측: 로컬과 클라우드의 차이
+
+재현 데모의 레이턴시는 워크로드가 만든 값이다. 실제 차이를 제시하려면 재야 한다. `runtime/process_runtime.py`는 Perception과 Planning을 **별도 OS 프로세스**로 띄우고, 월드(esmini)는 메인 프로세스에서 실제 시간에 맞춰 돈다. Planning 안의 수신 스레드가 메시지가 도착하는 순간 시각을 찍는다. 모든 시각은 `time.perf_counter_ns()`(Windows QPC / Linux CLOCK_MONOTONIC, 프로세스 간 공통)이고, 두 프로세스가 준비됐다고 알린 뒤에 시간 0을 잡아 기동 시간이 지연으로 섞이지 않는다.
+
+```powershell
+py -m evaluation.latency_bench --label laptop --runs 5
+py -m evaluation.latency_bench --label laptop_stress --runs 5 --stress 44
+py -m our_product.latency_report var\latency\laptop.json var\latency\laptop_stress.json
+```
+
+결과는 웹의 **Latency** 화면에도 나온다. 클라우드 쪽은 CARLA 노드에서 같은 명령(`--simulator carla`, `adapters/carla_adapter.py`, 이 PC에서는 실행해 보지 못함)으로 만든 파일을 `var/latency/`에 넣으면 같은 표에 열이 추가된다. 시나리오가 말썽이면 CARLA와 로그 수집을 띄워 둔 채 `--simulator kinematic`으로 재도 노드의 실제 부하 아래 모듈 지연이 나온다.
+
 ### AEB 끼어들기 데모: esmini로 실패 → 재현 → 검증
 
 CARLA 없이 노트북 한 대로 인계 흐름 전체를 실제로 돌린다. esmini는 [릴리스](https://github.com/esmini/esmini/releases)의 `esmini-demo_Windows.zip`을 풀어 두고 API를 띄우기 전에 `ESMINI_HOME`을 둔다.

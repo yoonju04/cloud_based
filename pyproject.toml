@@ -23,6 +23,11 @@ dev = [
 demo = [
     "moto[s3,server]==5.0.28",
 ]
+# esmini closed-loop rerun of the vendored MPC→LQR stack
+sim = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -38,6 +43,12 @@ include = [
     "p3_enterprise*",
     "backend*",
     "carla_capture*",
+    "autonomy*",
+    "runtime*",
+    "telemetry*",
+    "adapters*",
+    "evaluation*",
+    "our_product*",
 ]
 
 [tool.pytest.ini_options]

@@ -3,8 +3,8 @@ import Link from "next/link";
 import "./globals.css";
 
 export const metadata = {
-  title: "SIL 실패 재현·인계",
-  description: "Investigation Capsule 로컬 데모",
+  title: "Capsule · SIL 실패 조사",
+  description: "SIL 실패 캡슐 조사와 인계",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
@@ -12,11 +12,13 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="ko">
       <body>
         <header className="topbar">
-          <Link className="brand" href="/">SIL 실패 재현·인계</Link>
-          <span className="badge">로컬 데모</span>
+          <Link className="brand" href="/"><span className="logo" />Capsule</Link>
+          <span className="crumb-sep">/</span>
+          <span className="mono muted">aeb</span>
           <nav>
-            <Link href="/">캡슐</Link>
+            <Link href="/">Inbox</Link>
           </nav>
+          <span className="who mono">dev.planner</span>
         </header>
         <main className="page">{children}</main>
       </body>

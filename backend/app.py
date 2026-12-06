@@ -42,6 +42,11 @@ class ResolveBody(BaseModel):
     actor: str = "sil.owner"
 
 
+class ViewerBody(BaseModel):
+    planning: str = "buggy"
+    actor: str = "dev.planner"
+
+
 class ConfirmBody(BaseModel):
     hypothesis_id: str
     acknowledge: bool = False
@@ -64,7 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             public_endpoint_url=settings.s3_public_endpoint_url,
         )
         store.ensure_bucket()
-        app.state.service = InvestigationService(make_session_factory(engine), store)
+        app.state.service = InvestigationService(make_session_factory(engine), store, esmini_home=settings.esmini_home)
         app.state.settings = settings
         app.state.store = store
         yield
@@ -117,6 +122,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="media not found")
         return FileResponse(target)
 
+    @app.post("/api/v1/demo/cloud-sil", tags=["P0"])
+    def demo_cloud_sil(body: IngestBody | None = None):
+        payload = body or IngestBody()
+        return app.state.service.ingest_cloud_sil(
+            tenant_id=payload.tenant_id, project_id=payload.project_id, actor=payload.actor
+        )
+
     @app.post("/api/v1/demo/aeb-137", tags=["P0"])
     def demo_fixture(body: IngestBody | None = None):
         payload = body or IngestBody()
@@ -150,6 +162,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def reproduce(capsule_id: str, body: ActorBody | None = None):
         actor = body.actor if body else "dev.planner"
         return app.state.service.reproduce(capsule_id, actor)
+
+    @app.post("/api/v1/capsules/{capsule_id}/esmini/view", tags=["P1"])
+    def esmini_view(capsule_id: str, body: ViewerBody | None = None):
+        payload = body or ViewerBody()
+        return app.state.service.open_viewer(capsule_id, planning=payload.planning, actor=payload.actor)
 
     @app.post("/api/v1/capsules/{capsule_id}/diagnose", tags=["P1"])
     def diagnose(capsule_id: str, body: ActorBody | None = None):

@@ -23,11 +23,11 @@ export default function InboxPage() {
       .catch((err: Error) => setError(err.message));
   }, []);
 
-  async function receive() {
+  async function receive(path: string) {
     setBusy(true);
     setError(null);
     try {
-      const created = await api<{ capsule: CapsuleSummary }>("/api/v1/demo/carla-run", {
+      const created = await api<{ capsule: CapsuleSummary }>(path, {
         method: "POST",
         body: JSON.stringify({ tenant_id: "demo", project_id: "aeb" }),
       });
@@ -47,8 +47,10 @@ export default function InboxPage() {
         <span className="count">{capsules ? `${capsules.length} capsules` : "…"}</span>
         <span className="spacer" />
         <span className="small">SIL에서 넘어온 실패 캡슐</span>
-        <button className="btn primary" data-testid="create-capsule" onClick={receive} disabled={busy}>
-          {busy ? "가져오는 중…" : "SIL 실패 가져오기"}
+        <button className="btn" onClick={() => receive("/api/v1/demo/carla-run")} disabled={busy}>CARLA 샘플 런</button>
+        <button className="btn primary" data-testid="create-capsule" onClick={() => receive("/api/v1/demo/aeb-137")} disabled={busy}
+          title="SIL 잡(esmini 헤드리스)이 AEB 끼어들기를 돌려 실패 캡슐을 만든다">
+          {busy ? "SIL 실행 중…" : "SIL 실패 가져오기 · AEB"}
         </button>
       </div>
       {error && <p className="error">{error}</p>}

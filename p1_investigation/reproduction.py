@@ -4,8 +4,10 @@ Checks the capsule hash, replays the recorded perception inputs through the
 buggy planning function (open-loop), and re-runs the kinematic stand-in
 three times with the local vehicle-model gap (closed-loop stand-in).
 
-CARLA and esmini are not executed. The 0.1 s shift is the stand-in for the
-vehicle-model difference the concept draft calls out.
+Without esmini the closed loop is the kinematic stand-in, and the 0.1 s shift
+stands in for the vehicle-model difference the concept draft calls out. With
+esmini the service passes `replay`, which reruns the capsule's scenario on
+esmini on this machine.
 """
 
 from __future__ import annotations
@@ -46,7 +48,8 @@ class ReproductionReport:
     implementation: str = "deterministic-stand-in"
 
 
-def reproduce(document: dict, *, stored_signals_sha256: str, object_sha256: str | None) -> ReproductionReport:
+def reproduce(document: dict, *, stored_signals_sha256: str, object_sha256: str | None,
+              replay=None, implementation: str = "deterministic-stand-in") -> ReproductionReport:
     signals = document["signals"]
     recomputed = canonical_hash(signals)
     integrity_ok = recomputed == stored_signals_sha256 == document["signals_sha256"]
@@ -67,16 +70,17 @@ def reproduce(document: dict, *, stored_signals_sha256: str, object_sha256: str 
         )
 
     ratio = _open_loop_ratio(signals)
-    replay_times = [
-        generate_log(cut_in_distance_m=REPLAY_CUT_IN_DISTANCE_M).failure_time_s
-        for _ in range(3)
-    ]
+    if replay is None:
+        def replay():
+            return generate_log(cut_in_distance_m=REPLAY_CUT_IN_DISTANCE_M).failure_time_s
+    replay_times = [replay() for _ in range(3)]
     reproduced = [item for item in replay_times if item is not None]
     variability = f"{len(reproduced)}/{len(replay_times)}"
     replay_time = replay_times[0]
     suggestions = _lookback_request(document, failure_time)
+    replay_text = "충돌 없음" if replay_time is None else f"{replay_time:.1f}초"
     summary = (
-        f"충돌 {failure_time:.1f}초 vs {replay_time:.1f}초, 재현 {variability}. "
+        f"충돌 SIL {failure_time:.1f}초 vs 로컬 {replay_text}, 재현 {variability}. "
         f"녹화 입력 재생 일치도 {ratio:.0%}."
     )
     return ReproductionReport(
@@ -90,6 +94,7 @@ def reproduce(document: dict, *, stored_signals_sha256: str, object_sha256: str 
         variability=variability,
         summary=summary,
         suggestions=suggestions,
+        implementation=implementation,
     )
 
 

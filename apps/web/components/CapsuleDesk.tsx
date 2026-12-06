@@ -40,8 +40,18 @@ type View = {
     diagnosis?: { modules: ModuleCard[]; next_hypothesis: string };
     environment?: Record<string, unknown>;
     manifest?: Record<string, unknown>;
+    signals?: { t: number; topic: string; value: number | string }[];
+    scenario?: { format: string; file: string; road: string };
   };
 };
+
+const AEB_LANES: { topic: string; label: string; unit: string; cap?: number }[] = [
+  { topic: "perception.lead_distance_m", label: "앞차 거리 (인지)", unit: "m" },
+  { topic: "sim.required_decel_mps2", label: "요구 감속", unit: "m/s²" },
+  { topic: "planning.target_decel_mps2", label: "판단 목표 감속", unit: "m/s²" },
+  { topic: "vehicle.speed_mps", label: "자차 속도", unit: "m/s" },
+  { topic: "requirement.ttc_s", label: "TTC", unit: "s", cap: 10 },
+];
 
 const STEPS = [
   { key: "capsule", title: "Overview", agent: "로그 관리" },
@@ -90,14 +100,31 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
     }
   }
 
+  async function openViewer(planning: "buggy" | "reference") {
+    setError(null);
+    setNotice(null);
+    try {
+      const out = await api<{ pid: number; command: string }>(`/api/v1/capsules/${id}/esmini/view`, {
+        method: "POST", body: JSON.stringify({ planning }),
+      });
+      setNotice(`esmini 창을 열었다 (pid ${out.pid}). 같은 명령: ${out.command}`);
+      await reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "esmini를 열지 못했다");
+    }
+  }
+
   const doc = view?.document;
   const failure = doc?.failure_context.failure_time_s ?? 0;
+  const trace = useMemo(() => doc?.trace ?? signalTrace(doc), [doc]);
   const selected = cursor ?? failure;
   const frame = useMemo(() => nearestFrame(doc?.camera?.frames ?? [], selected), [doc, selected]);
 
   if (!view || !doc) return <p className="muted" style={{ padding: 16 }}>{error || "불러오는 중…"}</p>;
 
   const isCarla = doc.source?.kind === "carla";
+  const isEsmini = doc.source?.kind === "esmini";
+  const suspicious = doc.suspicious_window ?? (isCarla ? doc.window : { t_start: round(failure - 2.5), t_end: failure });
   const repro = view.experiments.find((item) => item.mode === "open_loop");
   const compare = view.experiments.filter((item) => item.mode !== "open_loop");
   const modules: ModuleCard[] = doc.diagnosis?.modules ?? view.hypotheses
@@ -126,7 +153,7 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
           <h1>{doc.failure_context.scenario_id}</h1>
           <span className="chip fail">FAIL</span>
           <span className="chip">rev {view.capsule.current_revision}</span>
-          {isCarla && <span className="chip">{doc.source?.simulator ?? "CARLA"}</span>}
+          {doc.source?.simulator && <span className="chip">{doc.source.simulator}</span>}
           {doc.source?.sample && <span className="chip wait">sample</span>}
         </div>
         <div className="meta">
@@ -156,21 +183,33 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
           {step === "capsule" && (
             <div className="viewer">
               {doc.failure_summary && <p className="summary">{doc.failure_summary}</p>}
+              {isEsmini && doc.scenario && (
+                <article className="block">
+                  <div className="block-head">
+                    <h2>Scenario</h2>
+                    <span className="row">
+                      <span className="small mono">{doc.scenario.file} · {doc.scenario.road} · {doc.scenario.format}</span>
+                      <button className="btn" onClick={() => openViewer("buggy")}>esmini 창으로 보기</button>
+                    </span>
+                  </div>
+                  <div className="block-body small">{doc.source?.label}. 앞차가 {String(doc.manifest?.cut_in_distance_m ?? 12)} m 앞으로 끼어들어 {String(doc.manifest?.lead_decel_mps2 ?? 6)} m/s² 로 급제동한다. 자차는 테스트 대상 판단 함수가 제어한다.</div>
+                </article>
+              )}
               {frame && (
                 <div className="frame">
                   <img alt={`CARLA 전방 t=${frame.t}s`} src={media(frame.file)} />
                   <span className="stamp">front_rgb · t={frame.t.toFixed(2)}s</span>
                 </div>
               )}
-              {doc.trace ? (
+              {trace ? (
                 <div>
                   <div className="section-head">
                     <h2>Signals</h2>
-                    <span className="hint num">window {doc.window.t_start}–{doc.window.t_end}s · {doc.trace.lanes.length} topics</span>
+                    <span className="hint num">window {doc.window.t_start}–{doc.window.t_end}s · {trace.lanes.length} topics</span>
                   </div>
                   <div className="lanes">
-                    {doc.trace.lanes.map((lane) => (
-                      <LanePlot key={lane.topic} lane={lane} window={doc.window} suspicious={doc.suspicious_window ?? doc.window} cursor={selected} marker={doc.trace!.marker} value={formatValue(valueAt(lane.samples, selected), lane.unit)} />
+                    {trace.lanes.map((lane) => (
+                      <LanePlot key={lane.topic} lane={lane} window={doc.window} suspicious={suspicious} cursor={selected} marker={trace.marker} value={formatValue(valueAt(lane.samples, selected), lane.unit)} />
                     ))}
                     <div className="axis"><span /><span className="ticks">{ticks(doc.window).map((t) => <span key={t}>{t.toFixed(1)}</span>)}</span><span /></div>
                     <label className="scrub">
@@ -182,7 +221,7 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
                   </div>
                   <div className="legend">
                     <span><i style={{ background: "rgba(229,72,77,0.25)" }} />의심 구간</span>
-                    <span><i style={{ borderTop: "2px dashed #e5484d", height: 0 }} />{doc.trace.marker.label} t={doc.trace.marker.t}s</span>
+                    <span><i style={{ borderTop: "2px dashed #e5484d", height: 0 }} />{trace.marker.label} t={trace.marker.t}s</span>
                     <span><i style={{ borderTop: "2px dashed #5b9cff", height: 0 }} />cursor</span>
                   </div>
                 </div>
@@ -199,6 +238,12 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
                 <div className="result ok">
                   <strong>{repro.result.summary ?? "재현됨"}</strong>
                   <div className="small">흔들림 {repro.result.variability ?? "-"} · {repro.result.implementation ?? ""}</div>
+                  {isEsmini && (
+                    <div className="row" style={{ marginTop: 8 }}>
+                      <button className="btn" onClick={() => openViewer("buggy")}>esmini 창으로 보기</button>
+                      <span className="small mono">py -m sim_stack.esmini_aeb --play</span>
+                    </div>
+                  )}
                 </div>
               ) : isCarla ? (
                 <div className="result wait">
@@ -286,6 +331,9 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
                             {!item.verdict && item.approval_status !== "pending" && (
                               <button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/experiments/${item.id}/run`)}>실행</button>
                             )}
+                            {item.verdict && isEsmini && item.name.includes("reference") && (
+                              <button className="btn" onClick={() => openViewer("reference")}>esmini로 보기</button>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -349,7 +397,13 @@ function Inspector({ view, doc }: { view: View; doc: View["document"] }) {
   const m = doc.manifest ?? {};
   const env = doc.environment ?? {};
   const run: [string, unknown][] = [
-    ["run_id", m.run_id],
+    ["run_id", m.run_id ?? m.baseline_run_id],
+    ["simulator", m.simulator],
+    ["scenario", m.scenario_file],
+    ["planning", m.planning ? `${m.planning} (${m.build_hash})` : m.build_hash],
+    ["ego_speed", m.ego_speed_kmh !== undefined ? `${m.ego_speed_kmh} km/h` : undefined],
+    ["cut_in", m.cut_in_distance_m !== undefined ? `${m.cut_in_distance_m} m` : undefined],
+    ["lead_decel", m.lead_decel_mps2 !== undefined ? `${m.lead_decel_mps2} m/s²` : undefined],
     ["town", m.town ?? env.town],
     ["seed", m.seed],
     ["controller", m.controller],
@@ -506,6 +560,18 @@ function LanePlot({ lane, window, suspicious, cursor, marker, value }: {
       <div className="value">{value}</div>
     </div>
   );
+}
+
+function signalTrace(doc?: View["document"]): { lanes: Lane[]; marker: { t: number; label: string } } | null {
+  if (!doc?.signals?.length) return null;
+  const { t_start, t_end } = doc.window;
+  const lanes = AEB_LANES.map((spec) => ({
+    topic: spec.topic, label: spec.label, unit: spec.unit,
+    samples: doc.signals!
+      .filter((row) => row.topic === spec.topic && typeof row.value === "number" && row.t >= t_start - 1e-6 && row.t <= t_end + 1e-6)
+      .map((row) => ({ t: row.t, v: spec.cap ? Math.min(row.value as number, spec.cap) : (row.value as number) })),
+  })).filter((lane) => lane.samples.length);
+  return lanes.length ? { lanes, marker: { t: doc.failure_context.failure_time_s, label: "충돌" } } : null;
 }
 
 function ticks(window: { t_start: number; t_end: number }) {

@@ -165,6 +165,28 @@ $env:CARLA_RUN_DIR = (Resolve-Path .\runs\run_137)
 
 같은 폴더에 `map.xodr`(`Map.to_opendrive()`)와 `poses.json`(매 틱 모든 차량의 월드 좌표)도 남는다. 이 두 파일이 있으면 CARLA 없이 esmini로 같은 장면을 다시 볼 수 있다.
 
+### AEB 끼어들기 데모: esmini로 실패 → 재현 → 검증
+
+CARLA 없이 노트북 한 대로 인계 흐름 전체를 실제로 돌린다. esmini는 [릴리스](https://github.com/esmini/esmini/releases)의 `esmini-demo_Windows.zip`을 풀어 두고 API를 띄우기 전에 `ESMINI_HOME`을 둔다.
+
+```powershell
+$env:ESMINI_HOME = "C:\tools\esmini-demo"
+```
+
+1. **SIL 실행** — Inbox의 **SIL 실패 가져오기 · AEB**. API가 클라우드 SIL 잡 대신 esmini를 헤드리스로 돌린다. 앞차가 12 m 앞으로 끼어들어 6 m/s²로 서고, 자차는 버그 있는 판단 함수(`sim_stack.aeb.planning_buggy`, 15 m 안 급감속에 3.0 m/s²만 냄)가 몬다. t=12.4s 충돌이 캡슐이 된다. 캡슐에는 `.xosc` 시나리오가 같이 들어간다.
+2. **재현** — 받은 개발자가 **재현 실행**. 같은 시나리오를 이 머신의 esmini로 세 번 다시 돌려 SIL 충돌 시각과 비교한다 (12.4s vs 12.4s, 3/3). **esmini 창으로 보기**는 같은 실행을 창으로 띄운다.
+3. **원인 분석 → 검증 실험** — 판단 함수만 참조 버전으로 바꾼 실험을 승인하고 실행한다. esmini에서 충돌이 사라지면 PASS, 판단 가설이 지지로 바뀐다. **esmini로 보기**로 피하는 장면을 띄운다.
+4. **인계** — 사실·불확실성·남은 일을 개발팀으로 넘긴다. 원인 확정은 개발자가 한다.
+
+같은 실행을 터미널에서:
+
+```powershell
+py -m sim_stack.esmini_aeb --play
+py -m sim_stack.esmini_aeb --play --planning reference
+```
+
+`ESMINI_HOME`이 없으면 API는 예전처럼 기구학 스탠드인(`sim_stack.aeb`)으로 돈다. 테스트도 그 경로다.
+
 ### 받은 런을 esmini로 재현 (개발팀 엔지니어 쪽)
 
 시뮬 팀(CARLA PC)이 만든 런 폴더를 받아 노트북에서 돌린다. CARLA는 필요 없다. esmini는 [릴리스](https://github.com/esmini/esmini/releases)의 `esmini-demo_Windows.zip`을 풀어 둔다.

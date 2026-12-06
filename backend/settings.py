@@ -14,6 +14,8 @@ class Settings:
     s3_bucket: str = "sil-capsules"
     s3_region: str = "us-east-1"
     demo_mode: bool = True
+    # esmini release folder. Set: the AEB capsule runs on esmini. Unset: kinematic stand-in.
+    esmini_home: str | None = None
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -30,4 +32,5 @@ class Settings:
             s3_bucket=os.getenv("S3_BUCKET", "sil-capsules"),
             s3_region=os.getenv("S3_REGION", "us-east-1"),
             demo_mode=os.getenv("DEMO_MODE", "1") != "0",
+            esmini_home=os.getenv("ESMINI_HOME") or None,
         )

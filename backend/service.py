@@ -20,21 +20,54 @@ from p1_investigation.diagnosis import DiagnosisOrchestrator
 from p1_investigation.policy import PRESIGN_TTL_SECONDS, PolicyInput, catalog_from_document, evaluate
 from p1_investigation.reproduction import reproduce
 from p2_verification.handoff import assemble_card
-from p2_verification.runner import LocalKinematicRunner
+from p2_verification.runner import EsminiRunner, LocalKinematicRunner
 from p3_enterprise.ports import LogOnlyNotifier
+from sim_stack import esmini_aeb
 from sim_stack.aeb import generate_log
 
 
 class InvestigationService:
-    def __init__(self, session_factory, store):
+    def __init__(self, session_factory, store, esmini_home: str | None = None):
         self.Session = session_factory
         self.store = store
-        self.runner = LocalKinematicRunner()
+        self.esmini = esmini_aeb.esmini_home(esmini_home)
+        self.runner = EsminiRunner(str(self.esmini)) if self.esmini else LocalKinematicRunner()
         self.notifier = LogOnlyNotifier()
 
     def ingest_fixture(self, *, tenant_id: str, project_id: str, actor: str) -> dict:
-        log = generate_log()
-        return self._tx(lambda session: self._ingest(session, log, tenant_id, project_id, actor))
+        if self.esmini is None:
+            log = generate_log()
+            return self._tx(lambda session: self._ingest(session, log, tenant_id, project_id, actor))
+        # The SIL side: the same scenario, headless, as the cloud job would run it.
+        log = esmini_aeb.run_isolated(planning="buggy", home=self.esmini)
+        source = {
+            "kind": "esmini",
+            "simulator": log.manifest["simulator"],
+            "sample": False,
+            "label": "SIL 실행 (esmini 헤드리스, 클라우드 잡 대역)",
+        }
+        scenario = {
+            "format": log.manifest["scenario_format"],
+            "file": log.manifest["scenario_file"],
+            "road": log.manifest["road_file"],
+            "xosc": esmini_aeb.scenario_xosc(cut_in_distance_m=log.manifest["cut_in_distance_m"]),
+        }
+        return self._tx(lambda session: self._ingest(session, log, tenant_id, project_id, actor, source=source, scenario=scenario))
+
+    def open_viewer(self, capsule_id: str, *, planning: str, actor: str) -> dict:
+        if self.esmini is None:
+            raise PlatformError("esmini_missing", "이 머신에 esmini가 없다. ESMINI_HOME을 두고 API를 다시 띄운다.", 409)
+        if planning not in esmini_aeb.PLANNING:
+            raise PlatformError("bad_planning", "planning은 buggy 또는 reference", 400)
+
+        def _open(session):
+            capsule = self._capsule(session, capsule_id)
+            pid = esmini_aeb.open_viewer(planning=planning, home=self.esmini)
+            self._audit(session, capsule.id, actor, "OpenViewer", {"planning": planning, "pid": pid})
+            return {"opened": True, "planning": planning, "pid": pid,
+                    "command": f"py -m sim_stack.esmini_aeb --play --planning {planning}"}
+
+        return self._tx(_open)
 
     def ingest_carla(self, *, tenant_id: str, project_id: str, actor: str) -> dict:
         return self._tx(lambda session: self._ingest_carla(session, tenant_id, project_id, actor))
@@ -110,7 +143,8 @@ class InvestigationService:
             lambda session: self._confirm(session, capsule_id, hypothesis_id, acknowledge, actor)
         )
 
-    def _ingest(self, session, log, tenant_id: str, project_id: str, actor: str) -> dict:
+    def _ingest(self, session, log, tenant_id: str, project_id: str, actor: str,
+                source: dict | None = None, scenario: dict | None = None) -> dict:
         capsule_id = str(uuid.uuid4())
         owner = "sil-team"
         raw_key = raw_log_key(tenant_id, capsule_id)
@@ -127,6 +161,10 @@ class InvestigationService:
             duration_s=log.duration_s,
         )
         document = package.document
+        if source is not None:
+            document["source"] = source
+        if scenario is not None:
+            document["scenario"] = scenario
         document["artifact_uris"] = {
             "raw_log": self.store.uri(raw_key),
             "capsule": self.store.uri(object_key),
@@ -260,10 +298,20 @@ class InvestigationService:
                 409,
             )
         remote = self.store.get_json(revision.s3_key)
+        replay, implementation = None, "deterministic-stand-in"
+        if revision.document.get("source", {}).get("kind") == "esmini" and self.esmini is not None:
+            home = self.esmini
+
+            def replay():
+                return esmini_aeb.run_isolated(planning="buggy", home=home).failure_time_s
+
+            implementation = f"{self.runner.implementation} closed-loop (로컬)"
         report = reproduce(
             revision.document,
             stored_signals_sha256=revision.document["signals_sha256"],
             object_sha256=canonical_hash(remote["signals"]),
+            replay=replay,
+            implementation=implementation,
         )
         existing = (
             session.query(Experiment)
@@ -494,6 +542,9 @@ class InvestigationService:
                 },
             )
             document = package.document
+            for key in ("source", "scenario"):
+                if key in previous.document:
+                    document[key] = previous.document[key]
             object_key = capsule_object_key(capsule.tenant_id, capsule.id, next_revision)
             document["artifact_uris"] = {
                 "raw_log": self.store.uri(capsule.raw_log_key),
@@ -867,7 +918,7 @@ def _carla_handoff_sections(document: dict) -> dict:
     world_map = document.get("map") or {}
     actors = document.get("actors") or {}
     return {
-        "to_team": "Planning Team",
+        "to_team": "개발팀",
         "supported_hypothesis": {
             "state": planning["state"],
             "state_label": planning["state_label"],

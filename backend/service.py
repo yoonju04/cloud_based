@@ -288,15 +288,57 @@ class InvestigationService:
         session.flush()
         return self._detail(session, capsule)
 
+    def _reproduce_carla(self, session, capsule, revision, actor: str) -> dict:
+        from carla_capture.extract import default_run_dir
+        from p1_investigation.carla_reproduction import CarlaReproductionAgent
+
+        failure = float(revision.document["failure_context"]["failure_time_s"])
+        report = CarlaReproductionAgent(self.esmini).run(default_run_dir(), failure_time_s=failure)
+        labels = {"reproduced": "재현됨", "reproduced_shifted": "시점 차이", "not_reproduced": "재현 안 됨", "blocked": "입력 부족"}
+        result = {
+            "summary": report.summary,
+            "variability": labels[report.verdict],
+            "implementation": report.implementation,
+            "agent": "reproduction_agent",
+            "reproduction_verdict": report.verdict,
+            "comparison": report.comparison,
+            "steps": [{"tool": s.tool, "summary": s.summary} for s in report.steps],
+            "gaps": report.gaps,
+        }
+        row = session.query(Experiment).filter_by(capsule_id=capsule.id, dedupe_key="repro:carla-esmini").one_or_none()
+        status = "blocked" if report.verdict == "blocked" else "succeeded"
+        verdict = None if report.verdict in ("blocked", "not_reproduced") else "fail"
+        if row is None:
+            session.add(Experiment(
+                id=str(uuid.uuid4()), capsule_id=capsule.id, hypothesis_id=None, parent_experiment_id=None,
+                snapshot_id=self._snapshot_id(session, revision), dedupe_key="repro:carla-esmini",
+                name="esmini-closed-loop-rerun", mode="open_loop",
+                changeset={"simulator": "esmini", "stack": "vendored MPC→LQR", "fault": "as recorded"},
+                execution_status=status, verdict=verdict, approval_status="not_required", task_token=None,
+                result=result, phase="P1", created_at=_now(),
+            ))
+        else:
+            row.execution_status, row.verdict, row.result = status, verdict, result
+        capsule.flow_state = "Reproduce"
+        self._audit(session, capsule.id, actor, "Reproduce", {"agent": "reproduction_agent", "verdict": report.verdict})
+        for request in report.requests:
+            self._request_a2a(session, capsule.id, {
+                **request, "actor": actor, "actor_roles": ["evidence:read"], "tenant_id": capsule.tenant_id,
+            })
+        session.flush()
+        return self._detail(session, capsule)
+
     def _reproduce(self, session, capsule_id: str, actor: str) -> dict:
         capsule = self._capsule(session, capsule_id)
         revision = self._revision(session, capsule)
         if revision.document.get("source", {}).get("kind") == "carla":
-            raise PlatformError(
-                "carla_rerun",
-                "이 캡슐의 재실행은 CARLA가 있는 PC에서 run_capture.py로 한다. 종료 코드만으로는 실패가 안 보인다.",
-                409,
-            )
+            if self.esmini is None:
+                raise PlatformError(
+                    "carla_rerun",
+                    "이 머신에 esmini가 없다. ESMINI_HOME을 두면 재현 에이전트가 esmini에서 다시 돌린다.",
+                    409,
+                )
+            return self._reproduce_carla(session, capsule, revision, actor)
         remote = self.store.get_json(revision.s3_key)
         replay, implementation = None, "deterministic-stand-in"
         if revision.document.get("source", {}).get("kind") == "esmini" and self.esmini is not None:

@@ -187,6 +187,26 @@ py -m sim_stack.esmini_aeb --play --planning reference
 
 `ESMINI_HOME`이 없으면 API는 예전처럼 기구학 스탠드인(`sim_stack.aeb`)으로 돈다. 테스트도 그 경로다.
 
+### 재현 에이전트: CARLA 실패를 로컬 esmini에서 다시 일으키기
+
+클라우드(SIL)는 CARLA로, 개발자 PC는 esmini로 돈다. 차량 모델이 달라 같은 스택·같은 fault여도 실패 시점이 조금 움직일 수 있다. 재현 에이전트(`p1_investigation/carla_reproduction.py`)는 그 차이를 재서 보고한다.
+
+1. `inspect_run` — 런 폴더에 `map.xodr`·`poses.json`·`map.json` 경로·`manifest.json`이 있는지 본다.
+2. `request_inputs` — 없으면 SIL에 A2A로 요청하고 멈춘다 (샘플 R00-0006-drift가 이 경우).
+3. `rerun_on_esmini` — vendored MPC→LQR 스택을 같은 도로·경로·시작 자세·fault로 esmini에서 닫힌 루프로 다시 돌린다 (`carla_capture/esmini_closed_loop.py`). 자차는 스택의 VehicleParams로 만든 선형 동역학 자전거 모델, 주변 차는 녹화 궤적을 따라간다.
+4. `compare` — MPC→LQR 인계 시각·사유, 최대 횡오차, fault 전 추종 오차 차이.
+5. 차이가 허용(±0.5s)을 넘으면 스스로 더 돌린다: `rerun_without_fault`(로컬 플랜트만으로도 벗어나는지), `rerun_with_tyre_scale`(CARLA 타이어 마찰 배율을 적용하면 차이가 줄어드는지).
+6. `explain_gap` — 숫자에 맞는 차이 원인 후보를 적는다.
+
+캡슐 화면의 **재현** 탭에서 **재현 에이전트 실행**. 터미널에서는:
+
+```powershell
+py -m p1_investigation.carla_reproduction .\runs\run_137 --esmini $env:ESMINI_HOME
+py -m carla_capture.esmini_closed_loop .\runs\run_137 --play
+```
+
+새 캡처가 오기 전에는 `py -m tests.carla_like_run <폴더>`로 esmini 도로 위 합성 런을 만들어 돌려볼 수 있다. 합성 런의 "CARLA" 틱은 타이어 강성을 마찰 배율만큼 줄인 같은 닫힌 루프다. 규칙 기반이며 LLM 호출은 없다. 스택은 `numpy`·`scipy`가 필요하다 (`pip install -e ".[sim]"`).
+
 ### 받은 런을 esmini로 재현 (개발팀 엔지니어 쪽)
 
 시뮬 팀(CARLA PC)이 만든 런 폴더를 받아 노트북에서 돌린다. CARLA는 필요 없다. esmini는 [릴리스](https://github.com/esmini/esmini/releases)의 `esmini-demo_Windows.zip`을 풀어 둔다.

@@ -135,7 +135,7 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
     }));
   const status: Record<StepKey, Status> = {
     capsule: "done",
-    reproduce: repro ? "done" : isCarla ? "wait" : "todo",
+    reproduce: repro && repro.execution_status !== "blocked" ? "done" : isCarla ? "wait" : "todo",
     diagnose: modules.length ? "done" : "todo",
     experiment: compare.some((item) => item.verdict) ? "done" : isCarla ? "wait" : "todo",
     handoff: view.handoff ? "done" : "todo",
@@ -234,7 +234,10 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
           {step === "reproduce" && (
             <>
               <SectionHead title="재현" hint="캡슐의 시드·맵·빌드로 같은 실패를 다시 일으킨다" />
-              {repro ? (
+              {isCarla ? (
+                <CarlaRepro run={repro} busy={busy} scenario={doc.failure_context.scenario_id} failure={failure}
+                  onRun={() => act(`/api/v1/capsules/${id}/reproduce`)} />
+              ) : repro ? (
                 <div className="result ok">
                   <strong>{repro.result.summary ?? "재현됨"}</strong>
                   <div className="small">흔들림 {repro.result.variability ?? "-"} · {repro.result.implementation ?? ""}</div>
@@ -244,14 +247,6 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
                       <span className="small mono">py -m sim_stack.esmini_aeb --play</span>
                     </div>
                   )}
-                </div>
-              ) : isCarla ? (
-                <div className="result wait">
-                  <strong>CARLA PC에서 재현 대기</strong>
-                  <p className="small">이 머신에는 CARLA가 없다. 같은 시드·경로로 다시 녹화하면 결과가 이 캡슐에 붙는다.</p>
-                  <pre className="mono cmd">powershell -ExecutionPolicy Bypass -File .\carla_capture\run_capture.ps1 -Out .\runs\{doc.failure_context.scenario_id}</pre>
-                  <p className="small" style={{ marginTop: 8 }}>받은 런을 로컬에서 보기:</p>
-                  <pre className="mono cmd">py -m carla_capture.to_esmini .\runs\{doc.failure_context.scenario_id} --from {(failure - 6).toFixed(0)} --to {(failure + 4).toFixed(0)} --play</pre>
                 </div>
               ) : (
                 <button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/capsules/${id}/reproduce`)}>재현 실행</button>
@@ -454,6 +449,89 @@ function Inspector({ view, doc }: { view: View; doc: View["document"] }) {
 
 function Fragment({ k, v }: { k: string; v: string }) {
   return <><dt>{k}</dt><dd>{v}</dd></>;
+}
+
+type ReproResult = Experiment["result"] & {
+  reproduction_verdict?: string;
+  steps?: { tool: string; summary: string }[];
+  gaps?: string[];
+  comparison?: {
+    carla?: { switch_t: number | null; switch_reason: string | null; max_abs_lane_offset: number };
+    esmini?: { switch_t: number | null; switch_reason: string | null; max_abs_lane_offset: number };
+    switch_shift_s?: number | null;
+    pre_fault_tracking_rms_gap_m?: number | null;
+    tolerance_s?: number;
+  };
+};
+
+const REPRO_CHIP: Record<string, string> = {
+  reproduced: "supported", reproduced_shifted: "wait", not_reproduced: "rejected", blocked: "wait",
+};
+
+function CarlaRepro({ run, busy, scenario, failure, onRun }: {
+  run?: Experiment; busy: boolean; scenario: string; failure: number; onRun: () => void;
+}) {
+  const result = run?.result as ReproResult | undefined;
+  const c = result?.comparison;
+  const fmt = (v?: number | null, unit = "s") => (v === null || v === undefined ? "—" : `${v.toFixed(2)} ${unit}`);
+  return (
+    <>
+      <article className="block">
+        <div className="block-head">
+          <h2>재현 에이전트 · CARLA → 로컬 esmini</h2>
+          <span className="row">
+            {result?.reproduction_verdict && <span className={`chip ${REPRO_CHIP[result.reproduction_verdict] ?? ""}`}>{result.variability}</span>}
+            <button className={`btn ${run ? "" : "primary"}`} disabled={busy} onClick={onRun}>{busy ? "실행 중…" : run ? "다시 실행" : "재현 에이전트 실행"}</button>
+          </span>
+        </div>
+        <div className="block-body">
+          {!run && (
+            <p className="small" style={{ margin: 0 }}>
+              CARLA에서 돈 MPC→LQR 스택을 같은 도로(map.xodr)·경로·시작 자세·fault로 이 PC의 esmini에서 닫힌 루프로 다시 돌린다.
+              실패(인계) 시점을 CARLA 기록과 비교하고, 차이가 크면 원인을 좁히는 재실행을 스스로 더 한다.
+            </p>
+          )}
+          {result && <p style={{ margin: "0 0 10px" }}>{result.summary}</p>}
+          {c?.carla && c.esmini && (
+            <div className="table-wrap" style={{ marginBottom: 10 }}>
+              <table>
+                <thead><tr><th /><th>CARLA (SIL)</th><th>esmini (로컬)</th></tr></thead>
+                <tbody>
+                  <tr><td>MPC→LQR 인계</td><td className="num">{fmt(c.carla.switch_t)}</td><td className="num">{fmt(c.esmini.switch_t)}</td></tr>
+                  <tr><td>사유</td><td className="mono">{c.carla.switch_reason ?? "—"}</td><td className="mono">{c.esmini.switch_reason ?? "—"}</td></tr>
+                  <tr><td>최대 횡오차</td><td className="num">{fmt(c.carla.max_abs_lane_offset, "m")}</td><td className="num">{fmt(c.esmini.max_abs_lane_offset, "m")}</td></tr>
+                  <tr><td>시점 차이</td><td colSpan={2} className="num">{fmt(c.switch_shift_s)} (허용 ±{c.tolerance_s ?? 0.5}s) · fault 전 추종 오차 차이 RMS {fmt(c.pre_fault_tracking_rms_gap_m, "m")}</td></tr>
+                </tbody>
+              </table>
+            </div>
+          )}
+          {result?.steps && (
+            <>
+              <h3>에이전트 단계</h3>
+              <ol className="clean agent-steps">
+                {result.steps.map((step, i) => (
+                  <li key={i}><span className="mono">{step.tool}</span> — {step.summary}</li>
+                ))}
+              </ol>
+            </>
+          )}
+          {result?.gaps && result.gaps.length > 0 && (
+            <>
+              <h3>CARLA와 다를 수 있는 이유</h3>
+              <ul className="clean">{result.gaps.map((gap) => <li key={gap} className="small">{gap}</li>)}</ul>
+            </>
+          )}
+          {result?.reproduction_verdict === "blocked" && (
+            <>
+              <h3>SIL 쪽에서 다시 녹화</h3>
+              <pre className="mono cmd">powershell -ExecutionPolicy Bypass -File .\carla_capture\run_capture.ps1 -Out .\runs\{scenario}</pre>
+              <p className="small" style={{ margin: "6px 0 0" }}>새 캡처는 map.xodr·poses.json을 남긴다. 받은 런은 <span className="mono">py -m carla_capture.esmini_closed_loop .\runs\{scenario} --play</span>로 창에서 볼 수 있다. 실패 시점 {failure.toFixed(2)}s.</p>
+            </>
+          )}
+        </div>
+      </article>
+    </>
+  );
 }
 
 function A2APanel({ view, failure, busy, onRequest, onResolve }: {

@@ -144,7 +144,7 @@ def main(argv: list[str] | None = None) -> int:
         settings.synchronous_mode = False
         world.apply_settings(settings)
     _write_folder(out, args, ticks, frames, actor_samples, trajectory, weather)
-    _write_poses(out, vehicles, poses)
+    _write_poses(out, vehicles, poses, geometry)
     print(f"wrote {out} ticks={len(ticks)} recorder={recorder}")
     return 0
 
@@ -242,12 +242,13 @@ def _pose_row(t, ego, actors) -> dict:
     return {"t": round(t, 3), "poses": poses}
 
 
-def _write_poses(out, vehicles, poses) -> None:
+def _write_poses(out, vehicles, poses, geometry) -> None:
     (out / "poses.json").write_text(json.dumps({
         "frame": "carla",
         "fields": ["x", "y", "z", "yaw_deg", "speed_mps"],
         "dt": DT,
         "vehicles": vehicles,
+        "ego_geometry": geometry,
         "samples": poses,
         "note": "매 틱 모든 차량의 CARLA 월드 좌표. carla_capture.to_esmini가 esmini 시나리오로 바꾼다.",
     }), encoding="utf-8")
@@ -297,6 +298,8 @@ def _write_folder(out, args, ticks, frames, actor_samples, trajectory, weather) 
         "reproduction": "기록 1회",
         "finished_without_exception": True,
         "recorder": "run_137.log",
+        "seconds": args.seconds,
+        "planner_v_max": 8.0,
     }, indent=2), encoding="utf-8")
 
 

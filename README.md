@@ -163,6 +163,19 @@ $env:CARLA_RUN_DIR = (Resolve-Path .\runs\run_137)
 
 스크립트는 `client.start_recorder('run_137.log', additional_data=True)`로 레코더를 열고, 전방 RGB를 프레임으로 남기고, MPC/LQR가 내는 조향·횡오차·브레이크·목표 속도를 틱마다 적는다. 맵 경로와 주변 차량 위치도 같이 쓴다. 끝난 뒤 `python -m carla_capture.extract .\runs\run_137`로 `capsule.json`을 만든다. 예외 없이 끝나도 차는 차선을 벗어날 수 있다.
 
+같은 폴더에 `map.xodr`(`Map.to_opendrive()`)와 `poses.json`(매 틱 모든 차량의 월드 좌표)도 남는다. 이 두 파일이 있으면 CARLA 없이 esmini로 같은 장면을 다시 볼 수 있다.
+
+### 받은 런을 esmini로 재현 (개발팀 엔지니어 쪽)
+
+시뮬 팀(CARLA PC)이 만든 런 폴더를 받아 노트북에서 돌린다. CARLA는 필요 없다. esmini는 [릴리스](https://github.com/esmini/esmini/releases)의 `esmini-demo_Windows.zip`을 풀어 둔다.
+
+```powershell
+$env:ESMINI_HOME = "C:\tools\esmini-demo"
+py -m carla_capture.to_esmini .\runs\run_137 --from 35 --to 45 --play
+```
+
+`runs\run_137\esmini\replay.xosc`가 생기고 esmini 창이 뜬다. 모든 차량이 녹화된 위치를 시간대로 따라간다. 다시 시뮬레이션하지 않고 그때 일어난 일을 보여준다. 시나리오 0초는 CARLA `--from` 시각이다. CARLA 좌표는 왼손 좌표계라 y와 yaw 부호를 뒤집는다. 샘플 런(`fixtures/carla_r00_0006_drift`)에는 두 파일이 없어서 재현할 수 없다.
+
 `scripts/demo.sh`는 포트 9000에 S3 API(moto)를 띄운다. Docker가 있으면 MinIO와 Postgres로 같은 API를 띄울 수 있다.
 
 ```bash

@@ -71,3 +71,29 @@ def test_esmini_agrees_with_the_stand_in():
     assert run_isolated(workload="local")["assertion"]["verdict"] == "PASS"
     assert cloud["assertion"]["verdict"] == "FAIL"
     assert run_isolated(timeline=timeline)["assertion"]["failure_time_s"] == cloud["assertion"]["failure_time_s"]
+
+
+def test_budget_sends_code_defects_to_dev_and_unrealistic_load_to_sil(client):
+    routes = {}
+    for workload in ("cloud_contention", "cloud_overload"):
+        body = client.post("/api/v1/demo/cloud-sil", json={"workload": workload}).json()
+        cid = body["capsule"]["id"]
+        assert body["document"]["timing_budget"]["classification"] == (
+            "code_defect" if workload == "cloud_contention" else "environment_problem")
+        client.post(f"/api/v1/capsules/{cid}/reproduce", json={})
+        body = client.post(f"/api/v1/capsules/{cid}/diagnose", json={}).json()
+        for exp in [e for e in body["experiments"] if e["mode"] == "replay"]:
+            client.post(f"/api/v1/experiments/{exp['id']}/approval", json={"approved": True, "actor": "dev.lead"})
+            body = client.post(f"/api/v1/experiments/{exp['id']}/run", json={}).json()
+        verdicts = {e["changeset"]["experiment"]: e["verdict"] for e in body["experiments"] if e["mode"] == "replay"}
+        states = {h["dedupe_key"]: h["state"] for h in body["hypotheses"]}
+        card = client.post(f"/api/v1/capsules/{cid}/handoff", json={}).json()["handoff"]["document"]
+        routes[workload] = (verdicts, states, card["to_team"])
+    verdicts, states, team = routes["cloud_contention"]
+    assert verdicts == {"budget-clamp": "fail", "consume-latest": "pass", "staleness-guard": "pass"}
+    assert states["cause:environment_timing"] == "rejected" and states["cause:planning_input_staleness"] == "supported"
+    assert team == "개발팀"
+    verdicts, states, team = routes["cloud_overload"]
+    assert verdicts == {"budget-clamp": "pass"}
+    assert states["cause:environment_timing"] == "supported"
+    assert team.startswith("SIL 팀")

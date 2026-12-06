@@ -38,12 +38,12 @@ def make_world(simulator: str, home=None, viewer: bool = False):
 
 def run(*, simulator: str = "esmini", workload: str = "local", timeline: dict | None = None,
         consumption: str | None = None, staleness_guard: bool = False, seed: int = 4821,
-        home=None, viewer: bool = False, clamp: dict | None = None) -> dict:
+        home=None, viewer: bool = False) -> dict:
     if timeline is not None:
         from adapters.replay_adapter import ReplayWorkload
 
-        load = ReplayWorkload(timeline, clamp)
-        consumption = consumption or ("relative" if clamp else "recorded")
+        load = ReplayWorkload(timeline)
+        consumption = consumption or "recorded"
     else:
         load = WORKLOADS[workload](seed=seed)
         consumption = consumption or "runtime"
@@ -83,8 +83,6 @@ def run_isolated(**kwargs) -> dict:
             cmd += ["--consumption", kwargs["consumption"]]
         if kwargs.get("staleness_guard"):
             cmd += ["--staleness-guard"]
-        if kwargs.get("clamp"):
-            cmd += ["--clamp", json.dumps(kwargs["clamp"])]
         subprocess.run(cmd, check=True, cwd=str(REPO), timeout=300, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         return json.loads(out.read_text(encoding="utf-8"))
 
@@ -109,8 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--simulator", choices=("esmini", "kinematic"), default="esmini")
     parser.add_argument("--workload", choices=sorted(WORKLOADS), default="local")
     parser.add_argument("--timeline", type=Path, default=None, help="capsule execution_timeline.json (replay)")
-    parser.add_argument("--consumption", choices=("runtime", "recorded", "latest", "relative"), default=None)
-    parser.add_argument("--clamp", default=None, help="JSON: replay timing clamped to a budget")
+    parser.add_argument("--consumption", choices=("runtime", "recorded", "latest"), default=None)
     parser.add_argument("--staleness-guard", action="store_true")
     parser.add_argument("--seed", type=int, default=4821)
     parser.add_argument("--esmini", default=None)
@@ -119,8 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     timeline = json.loads(args.timeline.read_text(encoding="utf-8")) if args.timeline else None
     out = run(simulator=args.simulator, workload=args.workload, timeline=timeline, consumption=args.consumption,
-              staleness_guard=args.staleness_guard, seed=args.seed, home=args.esmini, viewer=args.play,
-              clamp=json.loads(args.clamp) if args.clamp else None)
+              staleness_guard=args.staleness_guard, seed=args.seed, home=args.esmini, viewer=args.play)
     if args.json:
         args.json.write_text(json.dumps(out), encoding="utf-8")
     a = out["assertion"]

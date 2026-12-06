@@ -20,7 +20,6 @@ class IngestBody(BaseModel):
     tenant_id: str = "demo"
     project_id: str = "aeb"
     actor: str = "sil.engineer"
-    workload: str = "cloud_contention"
 
 
 class ActorBody(BaseModel):
@@ -70,8 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             public_endpoint_url=settings.s3_public_endpoint_url,
         )
         store.ensure_bucket()
-        app.state.service = InvestigationService(make_session_factory(engine), store, esmini_home=settings.esmini_home,
-                                                      llm={"api_key": settings.openai_api_key, "model": settings.openai_model})
+        app.state.service = InvestigationService(make_session_factory(engine), store, esmini_home=settings.esmini_home)
         app.state.settings = settings
         app.state.store = store
         yield
@@ -128,7 +126,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def demo_cloud_sil(body: IngestBody | None = None):
         payload = body or IngestBody()
         return app.state.service.ingest_cloud_sil(
-            tenant_id=payload.tenant_id, project_id=payload.project_id, actor=payload.actor, workload=payload.workload
+            tenant_id=payload.tenant_id, project_id=payload.project_id, actor=payload.actor
         )
 
     @app.post("/api/v1/demo/aeb-137", tags=["P0"])

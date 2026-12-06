@@ -27,9 +27,8 @@ from sim_stack.aeb import generate_log
 
 
 class InvestigationService:
-    def __init__(self, session_factory, store, esmini_home: str | None = None, llm: dict | None = None):
+    def __init__(self, session_factory, store, esmini_home: str | None = None):
         self.Session = session_factory
-        self.llm = llm if llm and llm.get("api_key") else None
         self.store = store
         self.esmini = esmini_aeb.esmini_home(esmini_home)
         self.runner = EsminiRunner(str(self.esmini)) if self.esmini else LocalKinematicRunner()
@@ -85,12 +84,11 @@ class InvestigationService:
 
         return self._tx(_open)
 
-    def ingest_cloud_sil(self, *, tenant_id: str, project_id: str, actor: str, workload: str = "cloud_contention") -> dict:
+    def ingest_cloud_sil(self, *, tenant_id: str, project_id: str, actor: str) -> dict:
         from backend import timing_flow
 
         def _ingest(session):
-            capsule = timing_flow.ingest(self, session, tenant_id=tenant_id, project_id=project_id, actor=actor, now=_now(),
-                                         workload=workload)
+            capsule = timing_flow.ingest(self, session, tenant_id=tenant_id, project_id=project_id, actor=actor, now=_now())
             session.flush()
             return self._detail(session, capsule)
 

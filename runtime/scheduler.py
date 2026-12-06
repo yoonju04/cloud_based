@@ -9,8 +9,6 @@ produced and which message it actually consumed.
   "runtime"  — whatever the workload's timing leaves visible (default)
   "recorded" — exactly the message the capsule says it consumed (replay)
   "latest"   — the newest received message at execution start (fix experiment)
-  "relative" — keep the software's recorded choice relative to the newest message
-               (used when the replayed timing itself is changed)
 """
 
 from __future__ import annotations
@@ -71,8 +69,6 @@ def run(world, workload, *, duration: float, consumption: str = "runtime", stale
             newest = bus.latest(TOPIC, timing.start)
             if consumption == "recorded" and timing.consumed_sequence is not None:
                 consumed = bus.by_sequence(TOPIC, timing.consumed_sequence)
-            elif consumption == "relative" and timing.skip_latest is not None and newest is not None:
-                consumed = bus.by_sequence(TOPIC, max(0, newest.sequence_id - timing.skip_latest)) or newest
             elif consumption == "latest" or timing.snapshot_time is None:
                 consumed = newest
             else:

@@ -16,9 +16,6 @@ class Settings:
     demo_mode: bool = True
     # esmini release folder. Set: the AEB capsule runs on esmini. Unset: kinematic stand-in.
     esmini_home: str | None = None
-    # OpenAI investigation agent. Unset key: rule-based evidence agent only.
-    openai_api_key: str | None = None
-    openai_model: str | None = None
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -36,6 +33,4 @@ class Settings:
             s3_region=os.getenv("S3_REGION", "us-east-1"),
             demo_mode=os.getenv("DEMO_MODE", "1") != "0",
             esmini_home=os.getenv("ESMINI_HOME") or None,
-            openai_api_key=os.getenv("OPENAI_API_KEY") or None,
-            openai_model=os.getenv("OPENAI_MODEL") or None,
         )

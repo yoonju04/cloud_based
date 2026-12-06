@@ -17,33 +17,21 @@ from evaluation.workload_generator import PerceptionTiming, PlanningTiming
 class ReplayWorkload:
     name = "replay"
 
-    def __init__(self, timeline: dict, clamp: dict | None = None) -> None:
+    def __init__(self, timeline: dict) -> None:
         self.perc = {row["sequence_id"]: row for row in timeline["perception"]}
         self.plan = {row["k"]: row for row in timeline["planning"]}
-        self.clamp = clamp  # {"perception_latency_ms", "planning_start_jitter_ms", "planning_execution_ms"}
 
     def perception(self, k: int, scheduled: float) -> PerceptionTiming:
         row = self.perc.get(k)
         if row is None:
             return PerceptionTiming(scheduled, scheduled + 0.008, scheduled + 0.009)
-        if self.clamp:
-            limit = scheduled + self.clamp["perception_latency_ms"] / 1000
-            receive = min(row["receive_time"], limit)
-            return PerceptionTiming(row["execution_start"], min(row["execution_end"], receive), receive)
         return PerceptionTiming(row["execution_start"], row["execution_end"], row["receive_time"])
 
     def planning(self, k: int, scheduled: float) -> PlanningTiming:
         row = self.plan.get(k)
         if row is None:
             return PlanningTiming(scheduled, scheduled + 0.003)
-        skip = None
-        if row.get("consumed_sequence") is not None and row.get("latest_available_id"):
-            skip = max(0, int(row["latest_available_id"][1:]) - row["consumed_sequence"])
-        if self.clamp:
-            start = min(row["execution_start"], scheduled + self.clamp["planning_start_jitter_ms"] / 1000)
-            end = min(row["execution_end"] - row["execution_start"], self.clamp["planning_execution_ms"] / 1000) + start
-            return PlanningTiming(start, end, None, row.get("consumed_sequence"), skip)
-        return PlanningTiming(row["execution_start"], row["execution_end"], None, row.get("consumed_sequence"), skip)
+        return PlanningTiming(row["execution_start"], row["execution_end"], None, row.get("consumed_sequence"))
 
 
 def timeline_from_telemetry(perception: list[dict], planning: list[dict]) -> dict:

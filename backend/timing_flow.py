@@ -46,34 +46,20 @@ def runner_for(service):
     return "kinematic", (lambda **kw: run(**kw))
 
 
-WORKLOAD_LABELS = {
-    "cloud_contention": "클라우드 부하 (로그 수집·모듈 경합)",
-    "cloud_overload": "클라우드 과부하 (노드 기아)",
-}
-
-
-def ingest(service, session, *, tenant_id: str, project_id: str, actor: str, now, workload: str = "cloud_contention") -> Capsule:
-    if workload not in WORKLOAD_LABELS:
-        raise PlatformError("bad_workload", "workload는 " + ", ".join(WORKLOAD_LABELS), 400)
+def ingest(service, session, *, tenant_id: str, project_id: str, actor: str, now) -> Capsule:
     simulator, runner = runner_for(service)
-    cloud = runner(simulator=simulator, workload=workload)
+    cloud = runner(simulator=simulator, workload="cloud_contention")
     report = investigate(cloud)
-    llm = None
-    if service.llm is not None:
-        from our_product import llm_investigator
-
-        llm = llm_investigator.investigate(cloud, api_key=service.llm["api_key"], model=service.llm.get("model"))
     capsule_id = str(uuid.uuid4())
     run_id = f"RUN_{capsule_id[:6].upper()}"
-    environment = {"label": f"AWS CARLA 대역 ({simulator} + {WORKLOAD_LABELS[workload]})", "simulator": simulator,
-                   "workload": workload, "real_cloud": False}
+    environment = {"label": f"AWS CARLA 대역 ({simulator} + 클라우드 부하 워크로드)", "simulator": simulator,
+                   "workload": "cloud_contention", "real_cloud": False}
     files = capsule_builder.build(cloud, report, run_id=run_id, environment=environment)
     folder = capsule_builder.write(CAPSULE_ROOT / f"capsule_{run_id}", files)
     document = _document(cloud, report, files, capsule_id=capsule_id, tenant_id=tenant_id, project_id=project_id,
                          run_id=run_id, folder=folder, simulator=simulator)
     object_key = capsule_object_key(tenant_id, capsule_id, 1)
     document["artifact_uris"] = {"capsule": service.store.uri(object_key), "folder": str(folder)}
-    document["llm_investigation"] = llm
     service.store.put_json(object_key, document)
     capsule = Capsule(id=capsule_id, tenant_id=tenant_id, project_id=project_id, status="investigating", owner="sil-team",
                       baseline_run_id=run_id, current_revision=1, root_cause_hypothesis_id=None,
@@ -87,9 +73,6 @@ def ingest(service, session, *, tenant_id: str, project_id: str, actor: str, now
         evidence_topics=["planning.data_age_ms", "planning.skipped_messages"], created_at=now, updated_at=now))
     for state in ("IngestFailure", "SliceAndBacktrace", "BuildCapsule", "DeliverPackage"):
         service._audit(session, capsule_id, actor, state, {"source": "timing", "run_id": run_id})
-    if llm is not None:
-        service._audit(session, capsule_id, f"llm:{llm.get('model')}", "LLMInvestigation",
-                       {"used": llm.get("used"), "agrees_with_rule": llm.get("agrees_with_rule"), "error": llm.get("error")})
     return capsule
 
 
@@ -109,13 +92,10 @@ def _document(cloud, report, files, *, capsule_id, tenant_id, project_id, run_id
          "deadline_miss": r["state_snapshot"]["deadline_miss"],
          "target_accel": r["output_payload"]["target_acceleration"]}
         for r in cloud["planning"]
-        if (first["t"] - 0.15 if first else (window["first_anomaly_t"] or failure - 2.5)) <= r["execution_start"]
-        <= (first["t"] + 0.35 if first else (window["first_anomaly_t"] or failure - 2.5) + 0.5)
+        if first and first["t"] - 0.15 <= r["execution_start"] <= first["t"] + 0.35
     ]
-    budget = report.budget
     one_line = (f"t={failure}s 끼어든 차와 접촉 (충돌 속도 {a['impact_speed_mps']} m/s). "
-                + (f"Planning이 새 메시지가 있는데 {first['consumed']}를 {len(stale)}회 소비했다. " if first else "")
-                + f"판정: {'코드 결함' if budget['classification'] == 'code_defect' else '환경 문제' if budget['classification'] == 'environment_problem' else '미정'} → {budget['route_to']}")
+                f"Planning이 새 메시지가 있는데 {first['consumed']}를 {len(stale)}회 소비했다." if first else f"t={failure}s 접촉")
     return {
         "capsule_id": capsule_id, "tenant_id": tenant_id, "project_id": project_id, "revision": 1, "status": "sealed",
         "owner": "sil-team", "baseline_run_id": run_id, "root_cause": None, "selection_tags": ["failure", "timing"],
@@ -126,22 +106,18 @@ def _document(cloud, report, files, *, capsule_id, tenant_id, project_id, run_id
                             "expected_behavior": "끼어든 차와 접촉하지 않는다", "min_ttc_s": a["min_ttc_s"], "ttc_limit_s": a["ttc_limit_s"]},
         "window": view,
         "suspicious_window": {"t_start": window["first_anomaly_t"] or view["t_start"], "t_end": failure},
-        "timing_budget": budget,
-        "summary_card": {"failure_time_s": failure,
-                         "priority_module": "Planning" if budget["classification"] != "environment_problem" else "Environment",
-                         "priority_module_key": "planning" if budget["classification"] != "environment_problem" else "environment",
-                         "route_to": budget["route_to"], "classification": budget["classification"],
+        "summary_card": {"failure_time_s": failure, "priority_module": "Planning", "priority_module_key": "planning",
                          "reproduction": "로컬 맥락 없이는 PASS", "revision_label": "01"},
         "failure_summary": (
             f"같은 커밋이 개발자 esmini에서는 통과하고 클라우드 SIL에서 t={failure}s 충돌했다. "
-            + " ".join(s["summary"] + "." for s in report.steps[1:6])
+            + " ".join(s["summary"] + "." for s in report.steps[1:5])
         ),
         "trace": {"lanes": [{"topic": t, "label": l, "unit": u, "samples": [s for s in data[t] if s["v"] is not None]} for t, l, u in LANES],
                   "marker": {"t": failure, "label": "충돌"}},
         "timing_table": table,
         "evidence_steps": report.steps,
         "findings": [f.__dict__ for f in report.findings],
-        "initial_hypothesis": {"target_module": "planning", "statement": budget["reason"]},
+        "initial_hypothesis": {"target_module": "planning", "statement": report.findings[0].statement if report.findings else one_line},
         "manifest": {**files["manifest.json"], "simulator": simulator, "seed": cloud["meta"]["seed"],
                      "scenario_file": "aeb_cutin_137.xosc", "ego_speed_kmh": 60.0, "cut_in_distance_m": 12.0, "lead_decel_mps2": 6.0},
         "capsule_files": files,
@@ -185,9 +161,6 @@ def diagnose(service, session, capsule, revision, actor: str):
             rationale=rationale, evidence_topics=["planning.data_age_ms", "perception.latency_ms"]), revision.revision, now)
     session.flush()
     for key, spec in verification.EXPERIMENTS.items():
-        exists = session.query(Hypothesis).filter_by(capsule_id=capsule.id, dedupe_key=f"cause:{spec['hypothesis']}").one_or_none()
-        if exists is None:
-            continue
         service._ensure_proposal(session, capsule, revision, ExperimentProposal(
             dedupe_key=f"compare:{key}", name=spec["name"], mode="replay", hypothesis_key=f"cause:{spec['hypothesis']}",
             changeset={**spec["changeset"], "experiment": key}, prediction=spec["prediction"]), repro, now)
@@ -219,38 +192,25 @@ def run_experiment(service, session, capsule, experiment, actor: str):
 
 
 def handoff_sections(document: dict, experiments: list) -> dict:
-    done = {e.changeset.get("experiment"): e for e in experiments if e.changeset.get("kind") == "timing" and e.verdict
-            and e.changeset.get("experiment")}
+    done = {e.changeset.get("experiment"): e for e in experiments if e.changeset.get("kind") == "timing" and e.verdict}
     repro = next((e for e in experiments if e.dedupe_key == "repro:timing"), None)
     evidence = "; ".join(f"{e.name}: {e.verdict.upper()}" for e in done.values()) or "검증 실험을 아직 돌리지 않았다."
-    budget = document.get("timing_budget") or {}
-    env = budget.get("classification") == "environment_problem"
-    key = "environment_timing" if env else "planning_input_staleness"
-    finding = next((f for f in document.get("findings", []) if f["key"] == key), None)
-    supported = any(e.verdict == "pass" and verification.EXPERIMENTS[k]["hypothesis"] == key for k, e in done.items())
-    common = ["root_cause는 받은 쪽이 확정하기 전까지 null이다.",
-              "클라우드 실행은 실제 AWS CARLA가 아니라 esmini에 클라우드 워크로드를 건 대역이다. CARLA adapter가 같은 텔레메트리를 남기면 바꾼다.",
-              f"타이밍 예산은 {budget.get('budget', {}).get('source', '데모 값')}이다. 프로젝트의 실제 ECU 사양으로 바꿔야 판정이 의미를 가진다."]
-    if env:
-        uncertainties = common + ["Planning 쪽 오래된 입력 감시가 있으면 이 환경에서도 통과했다. 환경을 고친 뒤에도 감시를 둘지는 개발팀과 정한다."]
-        tasks = ["클라우드 노드에서 Perception을 굶긴 원인(로그 업로더, 이웃 작업, 인스턴스 크기)을 찾는다.",
-                 "ECU 예산을 넘는 실행은 SIL 결과에서 '환경 무효'로 표시한다.",
-                 "환경을 고친 뒤 같은 시나리오를 다시 돌린다."]
-    else:
-        uncertainties = common + ["Planning 입력 캐시가 왜 갱신되지 않았는지(스레드 기아, 락, 큐 정책)는 캡슐만으로 가를 수 없다."]
-        tasks = ["Planning 입력을 읽는 경로(캐시 갱신 스레드, 메시지 큐 정책)를 개발자가 검토한다.",
-                 "오래된 입력 감시(150 ms)를 넣을지, 소비 경로를 고칠지 정한다.",
-                 "다른 부하 구간·시드에서 캡슐 재생을 반복한다."]
     return {
-        "to_team": budget.get("route_to", "개발팀"),
-        "to_module": "environment" if env else "planning",
-        "classification": budget.get("classification"),
-        "classification_reason": budget.get("reason"),
-        "supported_hypothesis": {"state": "supported" if supported else "proposed", "state_label": "지지" if supported else "검증 전",
-                                 "text": finding["statement"] if finding else budget.get("reason", "")},
+        "to_team": "개발팀",
+        "to_module": "planning",
+        "supported_hypothesis": {"state": "supported" if done else "proposed", "state_label": "지지" if done else "검증 전",
+                                 "text": document["findings"][0]["statement"] if document.get("findings") else ""},
         "experiment_evidence": evidence,
-        "uncertainties": uncertainties,
-        "remaining_tasks": tasks,
+        "uncertainties": [
+            "root_cause는 개발자가 확정하기 전까지 null이다.",
+            "클라우드 실행은 실제 AWS CARLA가 아니라 esmini에 클라우드 부하 워크로드를 건 대역이다. CARLA adapter가 같은 텔레메트리를 남기면 바꾼다.",
+            "Planning 입력 캐시가 왜 갱신되지 않았는지(스레드 기아, 락, 큐 정책)는 캡슐만으로 가를 수 없다.",
+        ],
+        "remaining_tasks": [
+            "Planning 입력을 읽는 경로(캐시 갱신 스레드, 메시지 큐 정책)를 개발자가 검토한다.",
+            "오래된 입력 감시(150 ms)를 넣을지, 소비 경로를 고칠지 정한다.",
+            "다른 부하 구간·시드에서 캡슐 재생을 반복한다.",
+        ],
         "artifacts": [{"name": name, "present": True} for name in document["capsule_files"]]
         + [{"name": "로컬 재현 결과", "present": bool(repro)}],
     }

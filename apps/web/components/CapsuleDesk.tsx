@@ -46,16 +46,6 @@ type View = {
     evidence_steps?: { tool: string; summary: string }[];
     capsule_files?: Record<string, unknown>;
     capsule_folder?: string;
-    timing_budget?: {
-      classification: string; route_to: string; reason: string; budget: { source: string };
-      rows: { key: string; label: string; budget: number; observed: number; within: boolean; side: string }[];
-    };
-    llm_investigation?: {
-      used: boolean; model: string | null; error?: string; summary?: string; classification?: string; route_to?: string;
-      agrees_with_rule?: boolean; note?: string | null; seconds?: number; usage?: { prompt_tokens: number; completion_tokens: number };
-      steps?: { tool: string; args?: Record<string, unknown>; summary: string }[];
-      hypotheses?: { module: string; statement: string; confidence: string }[];
-    } | null;
   };
 };
 
@@ -472,81 +462,10 @@ function Fragment({ k, v }: { k: string; v: string }) {
   return <><dt>{k}</dt><dd>{v}</dd></>;
 }
 
-const CLASS_LABEL: Record<string, string> = { code_defect: "코드 결함", environment_problem: "환경 문제", undetermined: "미정" };
-
 function TimingOverview({ doc, onView }: { doc: View["document"]; onView: (mode: string) => void }) {
   const files = Object.keys(doc.capsule_files ?? {});
-  const budget = doc.timing_budget;
-  const llm = doc.llm_investigation;
   return (
     <>
-      {budget && (
-        <article className={`block ${budget.classification === "code_defect" ? "hot" : ""}`}>
-          <div className="block-head">
-            <h2>타이밍 예산 판정 · 차량 ECU 기준</h2>
-            <span className="row">
-              <span className={`chip ${budget.classification === "environment_problem" ? "wait" : "rejected"}`}>{CLASS_LABEL[budget.classification] ?? budget.classification}</span>
-              <span className="chip">→ {budget.route_to}</span>
-            </span>
-          </div>
-          <div className="block-body">
-            <p style={{ margin: "0 0 8px" }}>{budget.reason}</p>
-            <div className="table-wrap">
-              <table>
-                <thead><tr><th>지표</th><th>쪽</th><th>관측 최대</th><th>ECU 예산</th><th /></tr></thead>
-                <tbody>
-                  {budget.rows.map((row) => (
-                    <tr key={row.key}>
-                      <td>{row.label}</td>
-                      <td className="small">{row.side === "environment" ? "환경" : "소프트웨어"}</td>
-                      <td className="num">{row.observed.toFixed(0)} ms</td>
-                      <td className="num">{row.budget.toFixed(0)} ms</td>
-                      <td><span className={`chip ${row.within ? "supported" : "rejected"}`}>{row.within ? "예산 안" : "초과"}</span></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <p className="small" style={{ margin: "6px 0 0" }}>예산 출처: {budget.budget.source}. 환경 쪽 지표가 예산 안인데 실패하면 코드가 견뎌야 할 지연이고, 환경 쪽이 예산을 넘으면 테스트 환경을 먼저 고친다.</p>
-          </div>
-        </article>
-      )}
-      {llm !== undefined && (
-        <article className="block">
-          <div className="block-head">
-            <h2>조사 에이전트 (LLM)</h2>
-            <span className="row">
-              {llm?.used ? (
-                <>
-                  <span className="chip">{llm.model}</span>
-                  <span className={`chip ${llm.agrees_with_rule ? "supported" : "wait"}`}>{llm.agrees_with_rule ? "규칙 판정과 일치" : "규칙 판정과 다름"}</span>
-                  <span className="small num">{llm.seconds}s · {(llm.usage?.prompt_tokens ?? 0) + (llm.usage?.completion_tokens ?? 0)} tok</span>
-                </>
-              ) : <span className="chip wait">{llm ? "사용 안 함" : "키 없음"}</span>}
-            </span>
-          </div>
-          <div className="block-body">
-            {!llm && <p className="small" style={{ margin: 0 }}>OPENAI_API_KEY가 API 서버 환경에 없어 규칙 기반 증거 에이전트만 돌았다.</p>}
-            {llm && !llm.used && <p className="small" style={{ margin: 0 }}>LLM 호출이 실패해 규칙 기반 결과를 썼다: {llm.error}</p>}
-            {llm?.used && (
-              <>
-                <p style={{ margin: "0 0 8px" }}>{llm.summary}</p>
-                {llm.note && <p className="notice">{llm.note}</p>}
-                <h3>모델이 고른 도구 순서</h3>
-                <ol className="clean">
-                  {(llm.steps ?? []).map((step, i) => (
-                    <li key={i}><span className="mono">{step.tool}</span>{step.args && Object.keys(step.args).length ? <span className="mono small"> {JSON.stringify(step.args)}</span> : null} — {step.summary}</li>
-                  ))}
-                </ol>
-                <h3>가설 (확정 아님)</h3>
-                <ul className="clean">
-                  {(llm.hypotheses ?? []).map((h, i) => <li key={i}><span className="chip">{h.module}</span> <span className="chip">{h.confidence}</span> {h.statement}</li>)}
-                </ul>
-              </>
-            )}
-          </div>
-        </article>
-      )}
       <article className="block">
         <div className="block-head">
           <h2>Planning이 실제로 소비한 메시지</h2>

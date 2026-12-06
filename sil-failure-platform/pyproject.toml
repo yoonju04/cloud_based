@@ -32,6 +32,7 @@ include = [
     "evaluation*",
     "our_product*",
     "sil_platform*",
+    "fidelity*",
 ]
 exclude = ["tests*", "artifacts*"]
 

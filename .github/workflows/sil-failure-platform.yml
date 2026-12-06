@@ -1,0 +1,33 @@
+name: sil-failure-platform
+
+on:
+  push:
+    paths:
+      - "sil-failure-platform/**"
+      - ".github/workflows/sil-failure-platform.yml"
+  pull_request:
+    paths:
+      - "sil-failure-platform/**"
+      - ".github/workflows/sil-failure-platform.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    defaults:
+      run:
+        working-directory: sil-failure-platform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Pytest
+        run: pytest -v
+      - name: Demo
+        run: python -m sil_platform.cli demo-e2e

@@ -47,7 +47,7 @@ background workloads ─────────► steal CPU from perception on
 | 경로 | 역할 |
 | --- | --- |
 | `autonomy/` | `ObjectState` / `PlanningInput` / `PlanningOutput`, 인지·판단·제어. 로컬과 SIL이 같은 함수를 쓴다 |
-| `adapters/` | `SimulatorAdapter`. esmini(ctypes 또는 기구학 폴백), CARLA 동기 틱, 캡슐 타임라인 |
+| `adapters/` | `SimulatorAdapter`. esmini(ctypes 닫힌 루프 또는 기구학 폴백), CARLA 동기 틱, 캡슐 타임라인 |
 | `runtime/` | 시뮬 시계, 최신값 메일박스, 프로세스 스케줄러 |
 | `telemetry/` | 실행 한 줄의 스키마와 JSONL/Parquet 기록 |
 | `evaluation/` | 시나리오 러너, CPU 부하, 충돌·TTC 오라클. 제품 코드가 여기를 보지 않는다 |
@@ -94,6 +94,9 @@ python -m sil_platform.cli run-sil --backend kinematic --min-overrun-ms 250 --wo
 ```
 
 ## Windows: CARLA 0.9.15 와 esmini
+
+**esmini 닫힌 루프.** `ESMINI_LIB_PATH`가 esminiLib(v3.12.x)를 가리키면 선행차는 `aeb_deceleration.xosc`의 스토리보드가 움직이고(`$BrakeTime`에 `$LeadDecel`로 정지), 에고는 esmini `ExternalController` 아래에서 스택이 움직인다. 매 틱 어댑터가 에고 위치·속도를 esmini에 보고하고(`SE_ReportObjectPosXYH`), 정확히 25 ms 진행시키고(`SE_StepDT`), 선행차 상태를 읽는다(`SE_GetObjectState`). 판단이 보는 간격과 오라클의 충돌 판정이 esmini에서 나온다. 캡슐 리플레이와 반사실 실행도 같은 어댑터를 쓴다. 결과의 `simulator`가 `esmini-lib (lead from storyboard, ego external)`이면 esmini가 돈 것이고, `esmini-kinematic-fallback`이면 라이브러리 없이 1차원 계산으로 돈 것이다. esmini의 시뮬레이션 시간 조건(`> $BrakeTime`)은 한 틱(25 ms) 늦게 걸려서 1차원 계산과 선행차 정지 위치가 약 0.2 m 다르다.
+
 
 소유자 PC 기준. CARLA는 `C:\Users\omen\CARLA_0.9.15`, 저장소는 `C:\Users\omen\dev\cloud_based`. GPU는 RTX 5070. 이 저장소를 만든 리눅스 VM에는 CARLA 바이너리도 esmini 바이너리도 없어서, 아래 CARLA/esmini 경로는 코드와 문서만 맞춰 두었다. VM에서 실제로 돈 백엔드는 esmini 공유 라이브러리가 없을 때의 기구학 폴백(`esmini-kinematic-fallback`)이다.
 

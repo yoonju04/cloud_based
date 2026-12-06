@@ -27,6 +27,13 @@
         </Axles>
         <Properties/>
       </Vehicle>
+      <ObjectController>
+        <Controller name="StackUnderTest">
+          <Properties>
+            <Property name="esminiController" value="ExternalController"/>
+          </Properties>
+        </Controller>
+      </ObjectController>
     </ScenarioObject>
     <ScenarioObject name="Lead">
       <Vehicle name="LeadVehicle" vehicleCategory="car">
@@ -63,6 +70,9 @@
                 <WorldPosition x="0.0" y="0.0" z="0.0" h="0.0"/>
               </Position>
             </TeleportAction>
+          </PrivateAction>
+          <PrivateAction>
+            <ActivateControllerAction longitudinal="true" lateral="true"/>
           </PrivateAction>
         </Private>
         <Private entityRef="Lead">

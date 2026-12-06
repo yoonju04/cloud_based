@@ -38,9 +38,22 @@ def run_logical(
     mode: str = "logical",
     simulator: str = "esmini-kinematic-fallback",
     seed: int = 147,
+    backend: str = "kinematic",
 ) -> RunBundle:
+    """`backend="esmini"` steps the world through EsminiAdapter (lead from the storyboard)."""
     delay_ms = max(0, int(delay_ms))
     state = initial_state(params)
+    adapter = None
+    if backend == "esmini":
+        from adapters.esmini_adapter import EsminiAdapter
+
+        adapter = EsminiAdapter(params=params)
+        if adapter.lib is None:
+            adapter.close()
+            adapter = None
+        else:
+            state = adapter.reset(state)
+            simulator = f"{simulator} · {adapter.detail}"
     history: dict[int, KinematicState] = {}
     replay = TimelineReplay(timeline) if timeline else None
     pid = LongitudinalPID()
@@ -259,15 +272,20 @@ def run_logical(
                 state_snapshot=snap,
             )
         )
-        state = step_kinematics(
-            state,
-            applied,
-            lead_brake_time_s=params.lead_brake_time_s,
-            lead_decel_mps2=params.lead_decel_mps2,
-            dt_s=DT_S,
-        )
+        if adapter is not None:
+            state = adapter.step(applied, DT_S)
+        else:
+            state = step_kinematics(
+                state,
+                applied,
+                lead_brake_time_s=params.lead_brake_time_s,
+                lead_decel_mps2=params.lead_decel_mps2,
+                dt_s=DT_S,
+            )
         applied = command.acceleration
 
+    if adapter is not None:
+        adapter.close()
     return apply_trajectory_metrics(bundle)
 
 

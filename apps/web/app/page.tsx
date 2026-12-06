@@ -1,21 +1,19 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api } from "../lib/api";
 import type { CapsuleSummary } from "../lib/types";
 
-const FLOW = [
-  { title: "SIL 로그 관리", sub: "관련 신호만 골라 묶기" },
-  { title: "Investigation Capsule", sub: "로그 · 그래프 · 재현 조건" },
-  { title: "재현 ⇄ 원인 분석", sub: "같은 조건으로 다시, 모듈별 조사" },
-  { title: "인계", sub: "사실 · 불확실성 · 남은 일" },
-];
+const STATUS: Record<string, { label: string; cls: string }> = {
+  investigating: { label: "조사 중", cls: "testing" },
+  handed_off: { label: "인계됨", cls: "wait" },
+  accepted: { label: "수락됨", cls: "supported" },
+};
 
-export default function HomePage() {
+export default function InboxPage() {
   const router = useRouter();
-  const [capsules, setCapsules] = useState<CapsuleSummary[]>([]);
+  const [capsules, setCapsules] = useState<CapsuleSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -40,45 +38,64 @@ export default function HomePage() {
     }
   }
 
-  return (
-    <div className="grid home">
-      <section>
-        <h1>실패를 넘겨받는 순간 조사가 시작된다</h1>
-        <p className="lead muted">
-          SIL에서 난 실패를 로그째 넘기지 않고, 관련 증거만 담은 캡슐로 받아 재현과 원인 분석부터 이어 간다.
-        </p>
-        <ol className="flow">
-          {FLOW.map((item) => (
-            <li key={item.title}><strong>{item.title}</strong><span className="small">{item.sub}</span></li>
-          ))}
-        </ol>
-        <div className="row">
-          <button className="btn primary" data-testid="create-capsule" onClick={receive} disabled={busy}>
-            {busy ? "받는 중…" : "SIL 실패 받기 (CARLA 샘플 런)"}
-          </button>
-          <span className="small">샘플: Town10 · MPC 조향 drift · t=41.05s LQR 인계</span>
-        </div>
-        {error && <p className="error">{error}</p>}
-      </section>
+  const open = (id: string) => router.push(`/capsules/${id}`);
 
-      <section className="list">
-        <h2>받은 캡슐</h2>
-        {capsules.length === 0 && <p className="muted">아직 없다. 위 버튼으로 첫 실패를 받는다.</p>}
-        {capsules.map((capsule) => (
-          <Link key={capsule.id} href={`/capsules/${capsule.id}`} className="card capsule-link">
-            <div className="split">
-              <strong>{capsule.scenario_id}</strong>
-              <span className="row">
-                <span className="chip null">rev {capsule.current_revision}</span>
-                <span className={`chip ${capsule.status === "investigating" ? "testing" : "supported"}`}>
-                  {capsule.status === "investigating" ? "조사 중" : capsule.status === "accepted" ? "수락됨" : "인계됨"}
-                </span>
-              </span>
-            </div>
-            <div className="small">{capsule.requirement_id} · t={capsule.failure_time_s.toFixed(2)}s · 우선 조사 {capsule.initial_module ?? "-"}</div>
-          </Link>
-        ))}
-      </section>
+  return (
+    <div className="inbox">
+      <div className="toolbar">
+        <h1>Inbox</h1>
+        <span className="count">{capsules ? `${capsules.length} capsules` : "…"}</span>
+        <span className="spacer" />
+        <span className="small">SIL에서 넘어온 실패 캡슐</span>
+        <button className="btn primary" data-testid="create-capsule" onClick={receive} disabled={busy}>
+          {busy ? "가져오는 중…" : "SIL 실패 가져오기"}
+        </button>
+      </div>
+      {error && <p className="error">{error}</p>}
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>상태</th>
+              <th>시나리오</th>
+              <th>요구사항</th>
+              <th>실패 t</th>
+              <th>우선 모듈</th>
+              <th>rev</th>
+              <th>보낸 쪽</th>
+              <th>받은 시각</th>
+            </tr>
+          </thead>
+          <tbody>
+            {capsules?.length === 0 && (
+              <tr><td colSpan={8} className="empty">받은 캡슐이 없다. SIL 실패 가져오기로 첫 캡슐을 받는다.</td></tr>
+            )}
+            {capsules?.map((capsule) => {
+              const status = STATUS[capsule.status] ?? { label: capsule.status, cls: "plain" };
+              return (
+                <tr key={capsule.id} className="link" onClick={() => open(capsule.id)} tabIndex={0}
+                  onKeyDown={(event) => { if (event.key === "Enter") open(capsule.id); }}>
+                  <td><span className={`chip ${status.cls}`}>{status.label}</span></td>
+                  <td className="mono">{capsule.scenario_id}</td>
+                  <td>{capsule.requirement_id}</td>
+                  <td className="num">{capsule.failure_time_s.toFixed(2)}s</td>
+                  <td>{capsule.initial_module ?? "-"}</td>
+                  <td className="num">{capsule.current_revision}</td>
+                  <td className="mono muted">{capsule.owner}</td>
+                  <td className="num muted">{formatTime(capsule.created_at)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
+}
+
+function formatTime(value?: string) {
+  if (!value) return "-";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
 }

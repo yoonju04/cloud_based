@@ -82,6 +82,7 @@ export type CapsuleView = {
     failure_time_s: number;
     observed_behavior: string;
     initial_module: string | null;
+    created_at?: string;
   };
   root_cause: string | null;
   document: {

@@ -19,13 +19,15 @@ type HandoffCard = {
   experiment_evidence?: string;
   artifacts?: Artifact[];
 };
+type AuditRow = { id: string; actor: string; action: string; at: string };
 type View = {
-  capsule: { id: string; owner: string; current_revision: number; requirement_id: string; scenario_id: string; flow_state: string };
+  capsule: { id: string; owner: string; current_revision: number; requirement_id: string; scenario_id: string; flow_state: string; status?: string };
   root_cause: string | null;
   hypotheses: Hypothesis[];
   experiments: Experiment[];
   a2a: A2A[];
   handoff: null | { id: string; acceptance_status: string; document: HandoffCard };
+  audit?: AuditRow[];
   document: {
     source?: { kind?: string; simulator?: string; sample?: boolean; label?: string };
     failure_context: { failure_time_s: number; observed_behavior: string; scenario_id: string; requirement_id: string };
@@ -37,15 +39,16 @@ type View = {
     camera?: { clip: string | null; frames: Frame[] };
     diagnosis?: { modules: ModuleCard[]; next_hypothesis: string };
     environment?: Record<string, unknown>;
+    manifest?: Record<string, unknown>;
   };
 };
 
 const STEPS = [
-  { key: "capsule", title: "캡슐 수신", agent: "SIL 로그 관리 에이전트" },
-  { key: "reproduce", title: "재현", agent: "재현 에이전트" },
-  { key: "diagnose", title: "원인 분석", agent: "원인 분석 에이전트" },
-  { key: "experiment", title: "검증 실험", agent: "원인 분석 ⇄ 재현" },
-  { key: "handoff", title: "인계", agent: "근거 검증·인계" },
+  { key: "capsule", title: "Overview", agent: "로그 관리" },
+  { key: "reproduce", title: "재현", agent: "재현" },
+  { key: "diagnose", title: "원인 분석", agent: "원인 분석" },
+  { key: "experiment", title: "검증 실험", agent: "분석 ⇄ 재현" },
+  { key: "handoff", title: "인계", agent: "근거 검증" },
 ] as const;
 type StepKey = (typeof STEPS)[number]["key"];
 type Status = "done" | "todo" | "wait";
@@ -92,7 +95,7 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
   const selected = cursor ?? failure;
   const frame = useMemo(() => nearestFrame(doc?.camera?.frames ?? [], selected), [doc, selected]);
 
-  if (!view || !doc) return <p className="muted">{error || "불러오는 중…"}</p>;
+  if (!view || !doc) return <p className="muted" style={{ padding: 16 }}>{error || "불러오는 중…"}</p>;
 
   const isCarla = doc.source?.kind === "carla";
   const repro = view.experiments.find((item) => item.mode === "open_loop");
@@ -110,79 +113,88 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
     experiment: compare.some((item) => item.verdict) ? "done" : isCarla ? "wait" : "todo",
     handoff: view.handoff ? "done" : "todo",
   };
-  const index = STEPS.findIndex((item) => item.key === step);
-  const next = STEPS[index + 1];
   const card = view.handoff?.document;
-  const toTeam = card?.to_team ?? `${doc.summary_card?.priority_module ?? "담당"} Team`;
+  const toTeam = card?.to_team ?? "개발팀";
+  const focusModule = doc.summary_card?.priority_module;
+  const go = (key: StepKey) => { setStep(key); setNotice(null); setError(null); };
 
   return (
     <div className="desk">
       <header className="desk-head">
-        <div>
-          <div className="row">
-            <span className="chip fail">FAIL</span>
-            <span className="chip null">rev {view.capsule.current_revision}</span>
-            {isCarla && <span className="chip plain">{doc.source?.simulator ?? "CARLA"}</span>}
-          </div>
+        <div className="crumbs"><Link href="/">Inbox</Link> <span className="crumb-sep">/</span> {doc.failure_context.scenario_id}</div>
+        <div className="title-row">
           <h1>{doc.failure_context.scenario_id}</h1>
-          <p className="small">{doc.failure_context.requirement_id} · t={failure.toFixed(2)}s · {view.capsule.owner} → {toTeam}</p>
+          <span className="chip fail">FAIL</span>
+          <span className="chip">rev {view.capsule.current_revision}</span>
+          {isCarla && <span className="chip">{doc.source?.simulator ?? "CARLA"}</span>}
+          {doc.source?.sample && <span className="chip wait">sample</span>}
         </div>
-        <Link className="btn" href="/">← 캡슐 목록</Link>
+        <div className="meta">
+          <span>요구사항 <b>{doc.failure_context.requirement_id}</b></span>
+          <span>t_fail <b>{failure.toFixed(2)}s</b></span>
+          <span>경로 <b>{view.capsule.owner} → {toTeam}</b></span>
+          {focusModule && <span>우선 모듈 <b>{focusModule}</b></span>}
+          <span>상태 <b>{view.capsule.flow_state}</b></span>
+        </div>
+        <nav className="tabs" aria-label="조사 단계">
+          {STEPS.map((item) => (
+            <button key={item.key} className={`tab ${step === item.key ? "on" : ""}`} onClick={() => go(item.key)}
+              title={`${item.agent} 에이전트 · ${STATUS_LABEL[status[item.key]]}`}>
+              <span className={`dot ${status[item.key]}`} />
+              {item.title}
+              {status[item.key] === "wait" && <span className="who">대기</span>}
+            </button>
+          ))}
+        </nav>
       </header>
 
       <div className="desk-body">
-        <nav className="stepper" aria-label="조사 단계">
-          {STEPS.map((item, i) => (
-            <button key={item.key} className={`step ${status[item.key]} ${step === item.key ? "on" : ""}`} onClick={() => { setStep(item.key); setNotice(null); setError(null); }}>
-              <span className="num">{status[item.key] === "done" ? "✓" : i + 1}</span>
-              <span className="txt">
-                <strong>{item.title}</strong>
-                <span className="small">{item.agent}</span>
-                <span className={`state ${status[item.key]}`}>{STATUS_LABEL[status[item.key]]}</span>
-              </span>
-            </button>
-          ))}
-          <p className="small loop-note">재현 ⇄ 원인 분석은 실험이 끝날 때까지 반복한다. 부족한 자료는 A2A로 SIL에 요청한다.</p>
-        </nav>
-
-        <section className="panel">
+        <section className="main">
           {error && <p className="error">{error}</p>}
           {notice && <p className="notice">{notice}</p>}
 
           {step === "capsule" && (
-            <>
-              <PanelHead title="SIL에서 받은 Investigation Capsule" sub="로그 관리 에이전트가 관련 신호만 골라 시간을 맞추고 묶었다. 원본은 SIL에 보존된다." />
-              <div className="grid stats">
-                <Tile k="실패 시점" v={`${failure.toFixed(2)}s`} />
-                <Tile k="우선 조사 모듈" v={doc.summary_card?.priority_module ?? "-"} />
-                <Tile k="SIL 원본 기록" v={doc.summary_card?.reproduction ?? "-"} />
-                <Tile k="Revision" v={String(view.capsule.current_revision).padStart(2, "0")} />
-              </div>
+            <div className="viewer">
               {doc.failure_summary && <p className="summary">{doc.failure_summary}</p>}
-              {frame && <img className="scene" alt={`CARLA 전방 t=${frame.t}s`} src={media(frame.file)} />}
+              {frame && (
+                <div className="frame">
+                  <img alt={`CARLA 전방 t=${frame.t}s`} src={media(frame.file)} />
+                  <span className="stamp">front_rgb · t={frame.t.toFixed(2)}s</span>
+                </div>
+              )}
               {doc.trace ? (
-                <>
-                  <div className="split" style={{ marginTop: 16 }}>
-                    <h2>관련 신호</h2>
-                    <span className="small">구간 {doc.window.t_start}–{doc.window.t_end}s · 붉은 영역 = 의심 구간</span>
+                <div>
+                  <div className="section-head">
+                    <h2>Signals</h2>
+                    <span className="hint num">window {doc.window.t_start}–{doc.window.t_end}s · {doc.trace.lanes.length} topics</span>
                   </div>
-                  {doc.trace.lanes.map((lane) => (
-                    <LanePlot key={lane.topic} lane={lane} window={doc.window} suspicious={doc.suspicious_window ?? doc.window} cursor={selected} marker={doc.trace!.marker} value={formatValue(valueAt(lane.samples, selected), lane.unit)} />
-                  ))}
-                  <label className="small scrub">조사 시점 {selected.toFixed(2)}s
-                    <input type="range" min={doc.window.t_start} max={doc.window.t_end} step={0.05} value={selected}
-                      onChange={(event) => setCursor(Number(event.target.value))} />
-                  </label>
-                </>
+                  <div className="lanes">
+                    {doc.trace.lanes.map((lane) => (
+                      <LanePlot key={lane.topic} lane={lane} window={doc.window} suspicious={doc.suspicious_window ?? doc.window} cursor={selected} marker={doc.trace!.marker} value={formatValue(valueAt(lane.samples, selected), lane.unit)} />
+                    ))}
+                    <div className="axis"><span /><span className="ticks">{ticks(doc.window).map((t) => <span key={t}>{t.toFixed(1)}</span>)}</span><span /></div>
+                    <label className="scrub">
+                      <span>cursor</span>
+                      <input type="range" min={doc.window.t_start} max={doc.window.t_end} step={0.05} value={selected}
+                        onChange={(event) => setCursor(Number(event.target.value))} />
+                      <output>{selected.toFixed(2)}s</output>
+                    </label>
+                  </div>
+                  <div className="legend">
+                    <span><i style={{ background: "rgba(229,72,77,0.25)" }} />의심 구간</span>
+                    <span><i style={{ borderTop: "2px dashed #e5484d", height: 0 }} />{doc.trace.marker.label} t={doc.trace.marker.t}s</span>
+                    <span><i style={{ borderTop: "2px dashed #5b9cff", height: 0 }} />cursor</span>
+                  </div>
+                </div>
               ) : (
                 <p className="small">{doc.failure_context.observed_behavior}</p>
               )}
-            </>
+            </div>
           )}
 
           {step === "reproduce" && (
             <>
-              <PanelHead title="재현 에이전트 — 같은 실패를 다시 일으킨다" sub="캡슐의 재현 조건(시드·맵·빌드)으로 같은 환경을 띄우고, 재현 여부와 흔들림을 확인한다." />
+              <SectionHead title="재현" hint="캡슐의 시드·맵·빌드로 같은 실패를 다시 일으킨다" />
               {repro ? (
                 <div className="result ok">
                   <strong>{repro.result.summary ?? "재현됨"}</strong>
@@ -190,9 +202,11 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
                 </div>
               ) : isCarla ? (
                 <div className="result wait">
-                  <strong>CARLA PC(GPU 팀원)에서 재현을 돌릴 차례</strong>
-                  <p className="small">이 환경에는 CARLA가 없다. 같은 시드·경로로 다시 녹화하면 결과가 이 캡슐에 붙는다.</p>
+                  <strong>CARLA PC에서 재현 대기</strong>
+                  <p className="small">이 머신에는 CARLA가 없다. 같은 시드·경로로 다시 녹화하면 결과가 이 캡슐에 붙는다.</p>
                   <pre className="mono cmd">powershell -ExecutionPolicy Bypass -File .\carla_capture\run_capture.ps1 -Out .\runs\{doc.failure_context.scenario_id}</pre>
+                  <p className="small" style={{ marginTop: 8 }}>받은 런을 로컬에서 보기:</p>
+                  <pre className="mono cmd">py -m carla_capture.to_esmini .\runs\{doc.failure_context.scenario_id} --from {(failure - 6).toFixed(0)} --to {(failure + 4).toFixed(0)} --play</pre>
                 </div>
               ) : (
                 <button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/capsules/${id}/reproduce`)}>재현 실행</button>
@@ -205,24 +219,24 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
 
           {step === "diagnose" && (
             <>
-              <PanelHead title="원인 분석 에이전트 — 모듈별로 나눠 조사한다" sub="인지·판단·제어·환경 협력 에이전트가 각자 입력과 출력을 확인했다. 최초 이상 신호는 근본 원인과 다를 수 있다." />
+              <SectionHead title="원인 분석" hint="모듈별 입력·출력 확인. 최초 이상 신호는 근본 원인과 다를 수 있다" />
               {!modules.length && (
                 <button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/capsules/${id}/diagnose`)}>원인 분석 실행</button>
               )}
               <div className="modules">
                 {modules.map((item) => (
-                  <article key={item.key} className={`module ${item.emphasis ? "hot" : ""}`}>
-                    <div className="split">
+                  <article key={item.key} className={`block ${item.emphasis ? "hot" : ""}`}>
+                    <div className="block-head">
                       <strong>{item.module}</strong>
                       <span className={`chip ${item.state ?? ""}`}>{item.state_label}</span>
                     </div>
-                    <p className="small">{item.finding}</p>
+                    <div className="block-body module"><p>{item.finding}</p></div>
                   </article>
                 ))}
               </div>
               {doc.diagnosis?.next_hypothesis && (
-                <div className="result">
-                  <span className="small">다음에 검증할 가설</span>
+                <div className="result" style={{ marginTop: 12 }}>
+                  <span className="small">다음 검증 가설</span>
                   <p>{doc.diagnosis.next_hypothesis}</p>
                 </div>
               )}
@@ -231,93 +245,161 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
 
           {step === "experiment" && (
             <>
-              <PanelHead title="검증 실험 — 원인 분석이 설계하고 재현 에이전트가 실행한다" sub="한 번에 한 요소만 바꿔 같은 캡슐 기준으로 다시 돌린다. 개발자 승인 전에는 실행하지 않는다." />
+              <SectionHead title="검증 실험" hint="한 번에 한 요소만 바꿔 같은 캡슐 기준으로 다시 돌린다" />
               <ol className="loop">
-                <li>원인 분석이 가설을 실험으로 설계</li>
+                <li>가설 → 실험 설계</li>
                 <li>개발자 승인</li>
-                <li>재현 에이전트가 같은 조건으로 실행</li>
-                <li>결과로 가설 상태 갱신 (지지·기각·미정)</li>
+                <li>같은 조건으로 실행</li>
+                <li>가설 상태 갱신</li>
               </ol>
               {compare.length === 0 && isCarla && (
-                <article className="exp">
-                  <div className="split">
-                    <strong>drift를 끈 같은 경로 재실행</strong>
-                    <span className="chip testing">설계됨 · CARLA PC 대기</span>
+                <article className="block">
+                  <div className="block-head">
+                    <strong>drift off · 같은 경로 재실행</strong>
+                    <span className="chip wait">설계됨 · CARLA PC 대기</span>
                   </div>
-                  <p className="small">{doc.diagnosis?.next_hypothesis}</p>
-                  <p className="small">비교 수치가 생기기 전에는 판정을 넣지 않는다.</p>
+                  <div className="block-body">
+                    <p className="small" style={{ margin: 0 }}>{doc.diagnosis?.next_hypothesis}</p>
+                    <p className="small" style={{ margin: "4px 0 0" }}>비교 수치가 생기기 전에는 판정을 넣지 않는다.</p>
+                  </div>
                 </article>
               )}
-              {compare.length === 0 && !isCarla && <p className="muted">아직 설계된 실험이 없다. 원인 분석을 먼저 실행한다.</p>}
-              {compare.map((item) => (
-                <article key={item.id} className="exp">
-                  <div className="split">
-                    <strong>{item.name}</strong>
-                    <span className={`chip ${item.verdict === "pass" ? "supported" : item.verdict ? "rejected" : "testing"}`}>
-                      {item.verdict ? `판정 ${item.verdict}` : item.approval_status === "pending" ? "승인 대기" : item.execution_status}
-                    </span>
-                  </div>
-                  {item.result.note && <p className="small">{item.result.note}</p>}
-                  <div className="row">
-                    {item.approval_status === "pending" && (
-                      <button className="btn" disabled={busy} onClick={() => act(`/api/v1/experiments/${item.id}/approval`, { approved: true, actor: "dev.lead" })}>실행 승인</button>
-                    )}
-                    {!item.verdict && item.approval_status !== "pending" && (
-                      <button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/experiments/${item.id}/run`)}>재현 에이전트로 실행</button>
-                    )}
-                  </div>
-                </article>
-              ))}
+              {compare.length === 0 && !isCarla && <p className="muted">설계된 실험이 없다. 원인 분석을 먼저 실행한다.</p>}
+              {compare.length > 0 && (
+                <div className="table-wrap">
+                  <table>
+                    <thead><tr><th>실험</th><th>상태</th><th>메모</th><th /></tr></thead>
+                    <tbody>
+                      {compare.map((item) => (
+                        <tr key={item.id}>
+                          <td>{item.name}</td>
+                          <td>
+                            <span className={`chip ${item.verdict === "pass" ? "supported" : item.verdict ? "rejected" : "testing"}`}>
+                              {item.verdict ? `판정 ${item.verdict}` : item.approval_status === "pending" ? "승인 대기" : item.execution_status}
+                            </span>
+                          </td>
+                          <td className="wrap small">{item.result.note ?? ""}</td>
+                          <td>
+                            {item.approval_status === "pending" && (
+                              <button className="btn" disabled={busy} onClick={() => act(`/api/v1/experiments/${item.id}/approval`, { approved: true, actor: "dev.lead" })}>승인</button>
+                            )}
+                            {!item.verdict && item.approval_status !== "pending" && (
+                              <button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/experiments/${item.id}/run`)}>실행</button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </>
           )}
 
           {step === "handoff" && (
             <>
-              <PanelHead title={`인계 — ${toTeam}`} sub="확인된 사실, 불확실성, 남은 일을 넘긴다. 원인 확정은 받은 개발자가 한다." />
+              <SectionHead title={`인계 → ${toTeam}`} hint={`${focusModule ? `${focusModule}부터 볼 것. ` : ""}원인 확정은 받은 개발자가 한다`} />
               {!view.handoff && (
                 <button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/capsules/${id}/handoff`)}>인계 카드 만들기</button>
               )}
               {card && (
-                <div className="handoff">
-                  <div className="split">
-                    <h2>{toTeam}</h2>
-                    <span className={`chip ${view.handoff?.acceptance_status === "accepted" ? "supported" : "testing"}`}>
-                      {view.handoff?.acceptance_status === "accepted" ? "수락됨" : "수락 대기"}
+                <article className="block">
+                  <div className="block-head">
+                    <strong>{toTeam}</strong>
+                    <span className="row">
+                      <span className={`chip ${view.handoff?.acceptance_status === "accepted" ? "supported" : "testing"}`}>
+                        {view.handoff?.acceptance_status === "accepted" ? "수락됨" : "수락 대기"}
+                      </span>
+                      {view.handoff?.acceptance_status === "pending" && (
+                        <button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/handoffs/${view.handoff?.id}/accept`, { actor: "planning.engineer" })}>수락</button>
+                      )}
                     </span>
                   </div>
-                  {card.supported_hypothesis?.text && (
-                    <div className="result"><span className="small">초기 원인 후보 · {card.supported_hypothesis.state_label}</span><p>{card.supported_hypothesis.text}</p></div>
-                  )}
-                  <Block title="확인된 사실" items={card.confirmed_facts} />
-                  <Block title="불확실성" items={card.uncertainties} />
-                  {card.experiment_evidence && <><h3>실험 근거</h3><p className="small">{card.experiment_evidence}</p></>}
-                  <Block title="남은 일" items={card.remaining_tasks ?? card.remaining_work} />
-                  {card.artifacts && (
-                    <>
-                      <h3>첨부</h3>
-                      <ul className="clean">
-                        {card.artifacts.map((item) => <li key={item.name}>{item.present ? "●" : "○"} {item.name}{item.present ? "" : " — 없음"}</li>)}
-                      </ul>
-                    </>
-                  )}
-                  {view.handoff?.acceptance_status === "pending" && (
-                    <button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/handoffs/${view.handoff?.id}/accept`, { actor: "planning.engineer" })}>받은 팀이 수락</button>
-                  )}
-                </div>
+                  <div className="block-body">
+                    {card.supported_hypothesis?.text && (
+                      <div className="result"><span className="small">초기 원인 후보 · {card.supported_hypothesis.state_label}</span><p>{card.supported_hypothesis.text}</p></div>
+                    )}
+                    <Block title="확인된 사실" items={card.confirmed_facts} />
+                    <Block title="불확실성" items={card.uncertainties} />
+                    {card.experiment_evidence && <><h3>실험 근거</h3><p className="small" style={{ margin: 0 }}>{card.experiment_evidence}</p></>}
+                    <Block title="남은 일" items={card.remaining_tasks ?? card.remaining_work} />
+                    {card.artifacts && (
+                      <>
+                        <h3>첨부</h3>
+                        <ul className="clean mono">
+                          {card.artifacts.map((item) => <li key={item.name} className={item.present ? "" : "muted"}>{item.present ? "●" : "○"} {item.name}{item.present ? "" : " — 없음"}</li>)}
+                        </ul>
+                      </>
+                    )}
+                  </div>
+                </article>
               )}
               <RootCause view={view} busy={busy} onConfirm={(hypothesisId) => act(`/api/v1/capsules/${id}/root-cause/confirm`, { hypothesis_id: hypothesisId, acknowledge: true, actor: "dev.planner" })} />
             </>
           )}
-
-          {next && (
-            <div className="next">
-              <button className="btn" onClick={() => { setStep(next.key); setNotice(null); setError(null); }}>다음: {next.title} →</button>
-            </div>
-          )}
         </section>
+
+        <Inspector view={view} doc={doc} />
       </div>
     </div>
   );
+}
+
+function Inspector({ view, doc }: { view: View; doc: View["document"] }) {
+  const m = doc.manifest ?? {};
+  const env = doc.environment ?? {};
+  const run: [string, unknown][] = [
+    ["run_id", m.run_id],
+    ["town", m.town ?? env.town],
+    ["seed", m.seed],
+    ["controller", m.controller],
+    ["planner", m.planner],
+    ["fault", m.fault_mode],
+    ["fault_start", m.fault_start_s !== undefined ? `${m.fault_start_s}s` : undefined],
+    ["fault_mag", m.fault_magnitude],
+    ["friction", m.tire_friction_scale ?? env.tire_friction_scale],
+    ["weather_id", m.weather_id ?? env.weather_id],
+    ["carla", m.carla],
+  ];
+  const audit = [...(view.audit ?? [])].reverse().slice(0, 8);
+  return (
+    <aside className="inspector">
+      <h3>Run</h3>
+      <dl className="kv">
+        {run.filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => (
+          <Fragment key={k} k={k} v={String(v)} />
+        ))}
+      </dl>
+      <h3>Window</h3>
+      <dl className="kv">
+        <Fragment k="capsule" v={`${doc.window.t_start}–${doc.window.t_end}s`} />
+        {doc.suspicious_window && <Fragment k="suspicious" v={`${doc.suspicious_window.t_start}–${doc.suspicious_window.t_end}s`} />}
+        {doc.trace && <Fragment k="marker" v={`${doc.trace.marker.label} @ ${doc.trace.marker.t}s`} />}
+        <Fragment k="frames" v={String(doc.camera?.frames.length ?? 0)} />
+      </dl>
+      <h3>Capsule</h3>
+      <dl className="kv">
+        <Fragment k="id" v={view.capsule.id.slice(0, 8)} />
+        <Fragment k="owner" v={view.capsule.owner} />
+        <Fragment k="flow" v={view.capsule.flow_state} />
+        {doc.source?.sample && <Fragment k="source" v="sample run" />}
+      </dl>
+      {audit.length > 0 && (
+        <>
+          <h3>Activity</h3>
+          <ul className="activity">
+            {audit.map((row) => (
+              <li key={row.id}><time>{clock(row.at)}</time><span><span className="mono">{row.action}</span> <span className="muted">{row.actor}</span></span></li>
+            ))}
+          </ul>
+        </>
+      )}
+    </aside>
+  );
+}
+
+function Fragment({ k, v }: { k: string; v: string }) {
+  return <><dt>{k}</dt><dd>{v}</dd></>;
 }
 
 function A2APanel({ view, failure, busy, onRequest, onResolve }: {
@@ -326,43 +408,46 @@ function A2APanel({ view, failure, busy, onRequest, onResolve }: {
   onResolve: (requestId: string, approved: boolean) => void;
 }) {
   const presets = [
-    { label: "앞 10초 구간 더", topic: "measured_speed_mps", t_start: round(failure - 10), t_end: round(failure + 2), reason: "이상이 더 앞에서 시작됐을 수 있음" },
+    { label: "앞 10초 구간", topic: "measured_speed_mps", t_start: round(failure - 10), t_end: round(failure + 2), reason: "이상이 더 앞에서 시작됐을 수 있음" },
     { label: "원본 카메라", topic: "raw.camera", t_start: round(failure - 2), t_end: round(failure + 1), reason: "원본 영상 확인" },
-    { label: "기록에 없는 신호", topic: "lead_distance_m", t_start: round(failure - 5), t_end: round(failure + 2), reason: "앞차 거리" },
+    { label: "lead_distance_m", topic: "lead_distance_m", t_start: round(failure - 5), t_end: round(failure + 2), reason: "앞차 거리" },
   ];
   return (
-    <div className="a2a">
-      <div className="split">
-        <h2>A2A — 부족한 자료를 SIL에 요청</h2>
-        <span className="small">정책 브로커가 허용 · 사람 승인 · 거절을 고른다</span>
-      </div>
-      <div className="row">
-        {presets.map((item) => (
-          <button key={item.label} className="btn" disabled={busy} onClick={() => onRequest({ topic: item.topic, t_start: item.t_start, t_end: item.t_end, reason: item.reason, tenant_id: "demo" })}>{item.label}</button>
-        ))}
+    <article className="block" style={{ marginTop: 14 }}>
+      <div className="block-head">
+        <h2>A2A 데이터 요청 → SIL</h2>
+        <span className="row">
+          {presets.map((item) => (
+            <button key={item.label} className="btn" disabled={busy} onClick={() => onRequest({ topic: item.topic, t_start: item.t_start, t_end: item.t_end, reason: item.reason, tenant_id: "demo" })}>+ {item.label}</button>
+          ))}
+        </span>
       </div>
       {view.a2a.length === 0 ? (
-        <p className="small">아직 요청이 없다.</p>
+        <p className="small" style={{ padding: "8px 10px", margin: 0 }}>요청 없음. 정책 브로커가 허용·사람 승인·거절을 고른다.</p>
       ) : (
-        <ul className="requests">
-          {view.a2a.map((item) => (
-            <li key={item.id}>
-              <div className="split">
-                <span><span className="mono">{item.topic}</span> <span className="small">{item.t_start}–{item.t_end}s · {item.reason}</span></span>
-                <span className={`chip ${decisionClass(item)}`}>{decisionLabel(item)}</span>
-              </div>
-              {item.resulting_revision && <div className="small">→ revision {item.resulting_revision}로 캡슐에 연결</div>}
-              {item.status === "pending" && (
-                <div className="row">
-                  <button className="btn" disabled={busy} onClick={() => onResolve(item.id, true)}>SIL 승인</button>
-                  <button className="btn danger" disabled={busy} onClick={() => onResolve(item.id, false)}>거절</button>
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
+        <table>
+          <thead><tr><th>topic</th><th>구간</th><th>사유</th><th>상태</th><th /></tr></thead>
+          <tbody>
+            {view.a2a.map((item) => (
+              <tr key={item.id}>
+                <td className="mono">{item.topic}</td>
+                <td className="num">{item.t_start}–{item.t_end}s</td>
+                <td className="wrap small">{item.reason}{item.resulting_revision ? ` → rev ${item.resulting_revision}` : ""}</td>
+                <td><span className={`chip ${decisionClass(item)}`}>{decisionLabel(item)}</span></td>
+                <td>
+                  {item.status === "pending" && (
+                    <span className="row">
+                      <button className="btn" disabled={busy} onClick={() => onResolve(item.id, true)}>SIL 승인</button>
+                      <button className="btn danger" disabled={busy} onClick={() => onResolve(item.id, false)}>거절</button>
+                    </span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       )}
-    </div>
+    </article>
   );
 }
 
@@ -370,28 +455,26 @@ function RootCause({ view, busy, onConfirm }: { view: View; busy: boolean; onCon
   const [ack, setAck] = useState(false);
   const supported = view.hypotheses.find((item) => item.state === "supported");
   return (
-    <div className="confirm">
-      <h3>근본 원인 확정 (개발자)</h3>
-      {view.root_cause ? (
-        <p>확정됨: {view.root_cause}</p>
-      ) : supported ? (
-        <>
-          <label className="small"><input type="checkbox" checked={ack} onChange={(event) => setAck(event.target.checked)} /> “{supported.statement}”을 근본 원인으로 확정한다</label>
-          <button className="btn danger" disabled={!ack || busy} onClick={() => onConfirm(supported.id)}>확정 기록</button>
-        </>
-      ) : (
-        <p className="small">지지된 가설이 없어 아직 확정할 수 없다. 검증 실험이 끝나야 한다. 에이전트는 원인을 확정하지 않는다.</p>
-      )}
-    </div>
+    <article className="block confirm">
+      <div className="block-head"><strong>근본 원인 확정</strong><span className="small">개발자만</span></div>
+      <div className="block-body">
+        {view.root_cause ? (
+          <p style={{ margin: 0 }}>확정됨: {view.root_cause}</p>
+        ) : supported ? (
+          <>
+            <label className="small"><input type="checkbox" checked={ack} onChange={(event) => setAck(event.target.checked)} /> “{supported.statement}”을 근본 원인으로 확정한다</label>
+            <button className="btn danger" disabled={!ack || busy} onClick={() => onConfirm(supported.id)}>확정 기록</button>
+          </>
+        ) : (
+          <p className="small" style={{ margin: 0 }}>지지된 가설이 없어 확정할 수 없다. 검증 실험이 끝나야 한다. 에이전트는 원인을 확정하지 않는다.</p>
+        )}
+      </div>
+    </article>
   );
 }
 
-function PanelHead({ title, sub }: { title: string; sub: string }) {
-  return <div className="panel-head"><h2>{title}</h2><p className="small">{sub}</p></div>;
-}
-
-function Tile({ k, v }: { k: string; v: string }) {
-  return <article className="card stat"><div className="k">{k}</div><div className="v">{v}</div></article>;
+function SectionHead({ title, hint }: { title: string; hint: string }) {
+  return <div className="section-head"><h2>{title}</h2><span className="hint">{hint}</span></div>;
 }
 
 function Block({ title, items }: { title: string; items?: string[] }) {
@@ -404,24 +487,36 @@ function LanePlot({ lane, window, suspicious, cursor, marker, value }: {
   cursor: number; marker: { t: number; label: string }; value: string;
 }) {
   const width = 640;
-  const height = 64;
+  const height = 54;
   const x = (t: number) => ((t - window.t_start) / (window.t_end - window.t_start)) * width;
   const values = lane.samples.map((sample) => sample.v);
   const min = Math.min(...values, 0);
   const max = Math.max(...values, min + 1e-6);
-  const y = (v: number) => height - 6 - ((v - min) / (max - min)) * (height - 12);
+  const y = (v: number) => height - 5 - ((v - min) / (max - min)) * (height - 10);
   const points = lane.samples.map((sample) => `${x(sample.t)},${y(sample.v)}`).join(" ");
   return (
     <div className="lane">
-      <div className="split small"><span>{lane.label} ({lane.unit})</span><span className="mono">{value}</span></div>
+      <div className="name" title={lane.label}>{lane.label}<span className="topic">{lane.topic}</span></div>
       <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={lane.label}>
-        <rect x={x(suspicious.t_start)} y={0} width={Math.max(0, x(suspicious.t_end) - x(suspicious.t_start))} height={height} fill="rgba(226,59,59,0.16)" />
-        <polyline fill="none" stroke="#d7dbe2" strokeWidth="1.6" points={points} />
-        <line x1={x(cursor)} x2={x(cursor)} y1={0} y2={height} stroke="#4c8dff" strokeDasharray="3 3" />
-        <line x1={x(marker.t)} x2={x(marker.t)} y1={0} y2={height} stroke="#e23b3b" strokeDasharray="4 3" />
+        <rect x={x(suspicious.t_start)} y={0} width={Math.max(0, x(suspicious.t_end) - x(suspicious.t_start))} height={height} fill="rgba(229,72,77,0.14)" />
+        <polyline fill="none" stroke="#c9d1dd" strokeWidth="1.3" vectorEffect="non-scaling-stroke" points={points} />
+        <line x1={x(marker.t)} x2={x(marker.t)} y1={0} y2={height} stroke="#e5484d" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
+        <line x1={x(cursor)} x2={x(cursor)} y1={0} y2={height} stroke="#5b9cff" vectorEffect="non-scaling-stroke" />
       </svg>
+      <div className="value">{value}</div>
     </div>
   );
+}
+
+function ticks(window: { t_start: number; t_end: number }) {
+  const n = 6;
+  return Array.from({ length: n + 1 }, (_, i) => window.t_start + ((window.t_end - window.t_start) * i) / n);
+}
+
+function clock(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value.slice(11, 19);
+  return date.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
 function decisionLabel(item: A2A) {

@@ -1,0 +1,43 @@
+[project]
+name = "sil-failure-platform"
+version = "0.1.0"
+description = "SIL failure platform: perception overrun, stale planning inputs, and capsule replay."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.1",
+    "pyarrow>=14",
+    "matplotlib>=3.8",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+sil-failure = "sil_platform.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = [
+    "autonomy*",
+    "adapters*",
+    "runtime*",
+    "telemetry*",
+    "evaluation*",
+    "our_product*",
+    "sil_platform*",
+]
+exclude = ["tests*", "artifacts*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+norecursedirs = ["artifacts", ".venv", "build", "dist", "*.egg-info"]
+addopts = "-p no:cacheprovider"
+filterwarnings = ["ignore::DeprecationWarning"]

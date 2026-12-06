@@ -600,6 +600,11 @@ function TimingOverview({ doc, onView }: { doc: View["document"]; onView: (mode:
 
 type TimingResult = Experiment["result"] & {
   reproduction_verdict?: string;
+  llm?: {
+    used: boolean; model: string | null; error?: string; verdict?: string; summary?: string; why_local_passed?: string;
+    agrees_with_rule?: boolean; note?: string | null; seconds?: number; usage?: { prompt_tokens: number; completion_tokens: number };
+    steps?: { tool: string; args?: Record<string, unknown>; summary: string }[];
+  } | null;
   rows?: { run: string; where: string; verdict: string; failure_time_s: number | null; min_gap_m: number | null }[];
   steps?: { tool: string; summary: string }[];
 };
@@ -644,8 +649,32 @@ function TimingRepro({ run, busy, onRun, onView }: { run?: Experiment; busy: boo
         )}
         {result?.steps && (
           <>
-            <h3>에이전트 단계</h3>
+            <h3>규칙 기반 단계</h3>
             <ol className="clean">{result.steps.map((step, i) => <li key={i}><span className="mono">{step.tool}</span> — {step.summary}</li>)}</ol>
+          </>
+        )}
+        {result && result.llm !== undefined && (
+          <>
+            <h3>LLM 재현 에이전트</h3>
+            {!result.llm && <p className="small" style={{ margin: 0 }}>OPENAI_API_KEY가 API 서버 환경에 없어 규칙 기반만 돌았다.</p>}
+            {result.llm && !result.llm.used && <p className="small" style={{ margin: 0 }}>LLM 호출 실패, 규칙 판정만 쓴다: {result.llm.error}</p>}
+            {result.llm?.used && (
+              <>
+                <div className="row" style={{ marginBottom: 6 }}>
+                  <span className="chip">{result.llm.model}</span>
+                  <span className={`chip ${result.llm.agrees_with_rule ? "supported" : "wait"}`}>{result.llm.agrees_with_rule ? "규칙 판정과 일치" : "규칙 판정과 다름"}</span>
+                  <span className="small num">{result.llm.seconds}s · {(result.llm.usage?.prompt_tokens ?? 0) + (result.llm.usage?.completion_tokens ?? 0)} tok</span>
+                </div>
+                <p style={{ margin: "0 0 6px" }}>{result.llm.summary}</p>
+                <p className="small" style={{ margin: "0 0 6px" }}>로컬에서 안 난 이유: {result.llm.why_local_passed}</p>
+                {result.llm.note && <p className="notice">{result.llm.note}</p>}
+                <ol className="clean">
+                  {(result.llm.steps ?? []).map((step, i) => (
+                    <li key={i}><span className="mono">{step.tool}</span>{step.args && Object.keys(step.args).length ? <span className="mono small"> {JSON.stringify(step.args)}</span> : null} — {step.summary}</li>
+                  ))}
+                </ol>
+              </>
+            )}
           </>
         )}
       </div>

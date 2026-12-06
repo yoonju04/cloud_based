@@ -149,12 +149,34 @@ def _document(cloud, report, files, *, capsule_id, tenant_id, project_id, run_id
     }
 
 
+def _cached(runner):
+    import json as _json
+
+    memo: dict[str, dict] = {}
+
+    def call(**kwargs):
+        key = _json.dumps({k: v for k, v in kwargs.items() if v not in (None, False)}, sort_keys=True, default=str)
+        if key not in memo:
+            memo[key] = runner(**kwargs)
+        return memo[key]
+
+    return call
+
+
 def reproduce(service, session, capsule, revision, actor: str):
     simulator, runner = runner_for(service)
+    runner = _cached(runner)
     result = replay_engine.reproduce(revision.document["capsule_files"], runner, simulator=simulator)
+    llm = None
+    if service.llm is not None:
+        from our_product import llm_reproducer
+
+        llm = llm_reproducer.reproduce(revision.document["capsule_files"], runner, simulator=simulator,
+                                       api_key=service.llm["api_key"], model=service.llm.get("model"))
     payload = {"summary": result.summary, "variability": "재현됨" if result.verdict == "reproduced" else "재현 안 됨",
                "implementation": result.implementation, "agent": "reproduction_agent",
-               "reproduction_verdict": result.verdict, "rows": result.rows, "steps": result.steps, "fidelity": result.fidelity}
+               "reproduction_verdict": result.verdict, "rows": result.rows, "steps": result.steps, "fidelity": result.fidelity,
+               "llm": llm}
     row = session.query(Experiment).filter_by(capsule_id=capsule.id, dedupe_key="repro:timing").one_or_none()
     verdict = "fail" if result.verdict == "reproduced" else None
     if row is None:
@@ -167,6 +189,9 @@ def reproduce(service, session, capsule, revision, actor: str):
         row.verdict, row.result = verdict, payload
     capsule.flow_state = "Reproduce"
     service._audit(session, capsule.id, actor, "Reproduce", {"agent": "reproduction_agent", "verdict": result.verdict})
+    if llm is not None:
+        service._audit(session, capsule.id, f"llm:{llm.get('model')}", "LLMReproduction",
+                       {"used": llm.get("used"), "agrees_with_rule": llm.get("agrees_with_rule"), "error": llm.get("error")})
 
 
 def diagnose(service, session, capsule, revision, actor: str):

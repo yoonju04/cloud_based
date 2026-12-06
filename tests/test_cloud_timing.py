@@ -97,3 +97,15 @@ def test_budget_sends_code_defects_to_dev_and_unrealistic_load_to_sil(client):
     assert verdicts == {"budget-clamp": "pass"}
     assert states["cause:environment_timing"] == "supported"
     assert team.startswith("SIL 팀")
+
+
+def test_llm_agents_fall_back_without_a_key(client):
+    from our_product import llm_investigator, llm_reproducer
+
+    cloud = run(simulator="kinematic", workload="cloud_contention")
+    out = llm_investigator.investigate(cloud, api_key="", model="m")
+    assert out["used"] is False
+    from our_product import capsule_builder
+
+    files = capsule_builder.build(cloud, investigate(cloud), run_id="T", environment={"label": "t"})
+    assert llm_reproducer.reproduce(files, lambda **kw: run(**kw), simulator="kinematic", api_key="")["used"] is False

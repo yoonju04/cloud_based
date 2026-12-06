@@ -15,16 +15,13 @@ rule-based evidence agent, and the result says so.
 from __future__ import annotations
 
 import json
-import os
-import time
 
 import httpx
 
 from our_product import signal_analyzer as sa
 from our_product import timing_budget
+from our_product.llm_agent import run_tool_agent, tool
 
-DEFAULT_MODEL = "gpt-5.4-mini"
-API_URL = "https://api.openai.com/v1/chat/completions"
 MAX_TURNS = 10
 
 SYSTEM = """너는 자율주행 SIL 실패 조사 에이전트다. 클라우드 SIL에서 난 실패의 실행 텔레메트리를 도구로 조사한다.
@@ -41,10 +38,7 @@ SYSTEM = """너는 자율주행 SIL 실패 조사 에이전트다. 클라우드 
 
 
 def _tools() -> list[dict]:
-    def fn(name, description, properties=None, required=None):
-        return {"type": "function", "function": {"name": name, "description": description, "parameters": {
-            "type": "object", "properties": properties or {}, "required": required or [], "additionalProperties": False}}}
-
+    fn = tool
     return [
         fn("check_requirement", "요구사항 판정: 접촉 여부, 접촉 시각, 최소 간격, 충돌 속도"),
         fn("scan_consumption", "Planning이 새 메시지가 도착해 있는데도 이전 메시지를 소비한 실행을 찾는다"),
@@ -118,56 +112,17 @@ def _short(name: str, result: dict) -> str:
 
 
 def investigate(run: dict, *, api_key: str | None = None, model: str | None = None, client: httpx.Client | None = None) -> dict:
-    key = api_key or os.getenv("OPENAI_API_KEY")
-    model = model or os.getenv("OPENAI_MODEL") or DEFAULT_MODEL
-    if not key:
-        return {"used": False, "model": None, "error": "OPENAI_API_KEY 없음"}
     box = _Toolbox(run)
     rule = timing_budget.check(run["perception"], run["planning"])
-    messages = [{"role": "system", "content": SYSTEM},
-                {"role": "user", "content": f"클라우드 SIL 실행에서 요구사항 {run['assertion']['requirement_id']} 실패가 보고됐다. "
-                                            "도구로 조사하고 submit_findings로 결과를 내라."}]
-    steps: list[dict] = []
-    usage = {"prompt_tokens": 0, "completion_tokens": 0}
-    http = client or httpx.Client(timeout=90)
-    started = time.perf_counter()
-    try:
-        for _ in range(MAX_TURNS):
-            body = {"model": model, "messages": messages, "tools": _tools(), "tool_choice": "auto"}
-            if model.startswith(("gpt-5", "o")):
-                # chat completions accepts function tools on gpt-5.x only without reasoning
-                body["reasoning_effort"] = "none"
-            resp = http.post(API_URL, headers={"Authorization": f"Bearer {key}"}, json=body)
-            if resp.status_code != 200:
-                return {"used": False, "model": model, "error": f"HTTP {resp.status_code}: {resp.text[:200]}", "steps": steps}
-            data = resp.json()
-            for k in usage:
-                usage[k] += data.get("usage", {}).get(k, 0)
-            msg = data["choices"][0]["message"]
-            messages.append({k: v for k, v in msg.items() if k in ("role", "content", "tool_calls") and v is not None})
-            calls = msg.get("tool_calls") or []
-            if not calls:
-                messages.append({"role": "user", "content": "조사를 마쳤으면 submit_findings를 호출하라."})
-                continue
-            for call in calls:
-                name = call["function"]["name"]
-                args = json.loads(call["function"]["arguments"] or "{}")
-                if name == "submit_findings":
-                    problem = _check_submission(args, steps, run["assertion"])
-                    if problem is None:
-                        return _finish(args, rule, steps, model, usage, started)
-                    steps.append({"tool": "submit_findings", "args": {}, "summary": "반려: " + problem})
-                    messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps({"rejected": problem}, ensure_ascii=False)})
-                    continue
-                result = box.call(name, args)
-                steps.append({"tool": name, "args": args, "summary": _short(name, result)})
-                messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(result, ensure_ascii=False)[:6000]})
-        return {"used": False, "model": model, "error": f"{MAX_TURNS}턴 안에 submit_findings가 없었다", "steps": steps}
-    except (httpx.HTTPError, KeyError, ValueError) as exc:
-        return {"used": False, "model": model, "error": f"{type(exc).__name__}: {exc}", "steps": steps}
-    finally:
-        if client is None:
-            http.close()
+    out = run_tool_agent(
+        system=SYSTEM,
+        task=f"클라우드 SIL 실행에서 요구사항 {run['assertion']['requirement_id']} 실패가 보고됐다. 도구로 조사하고 submit_findings로 결과를 내라.",
+        tools=_tools(), call_tool=box.call, short=_short, submit="submit_findings",
+        check=lambda args, steps: _check_submission(args, steps, run["assertion"]),
+        api_key=api_key, model=model, client=client, max_turns=MAX_TURNS)
+    if not out["ok"]:
+        return {"used": False, "model": out["model"], "error": out["error"], "steps": out["steps"]}
+    return _finish(out["answer"], rule, out["steps"], out["model"], out["usage"], out["seconds"])
 
 
 REQUIRED_TOOLS = {"check_requirement", "check_timing_budget", "get_planning_rows"}
@@ -188,7 +143,7 @@ def _check_submission(args: dict, steps: list[dict], assertion: dict) -> str | N
     return None
 
 
-def _finish(args: dict, rule: dict, steps: list[dict], model: str, usage: dict, started: float) -> dict:
+def _finish(args: dict, rule: dict, steps: list[dict], model: str, usage: dict, seconds: float) -> dict:
     agrees = args.get("classification") == rule["classification"]
     return {
         "used": True,
@@ -203,5 +158,5 @@ def _finish(args: dict, rule: dict, steps: list[dict], model: str, usage: dict, 
         "agrees_with_rule": agrees,
         "note": None if agrees else f"모델 판정({args.get('classification')})이 타이밍 예산 규칙({rule['classification']})과 달라 규칙의 인계 경로를 유지했다.",
         "usage": usage,
-        "seconds": round(time.perf_counter() - started, 1),
+        "seconds": seconds,
     }

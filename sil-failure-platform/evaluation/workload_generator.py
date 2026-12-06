@@ -17,8 +17,14 @@ def default_workload_count() -> int:
 
 
 def benchmark_workload_count() -> int:
+    """More burners than cores, so a free core cannot hide the slowdown.
+
+    A 22-core PC with only 16 workers still has idle cores, and the measured
+    call does not get slower. Two processes per core saturates the machine.
+    The floor of 16 keeps a 4-core runner oversubscribed enough to see it.
+    """
     cpus = os.cpu_count() or 2
-    return max(8, min(16, cpus * 4))
+    return max(16, cpus * 2)
 
 
 def burn_worker(stop) -> None:
@@ -65,22 +71,27 @@ def measure_perception_durations(intensity: str, repeats: int, workloads: int) -
     stop = ctx.Event()
     procs = start_workloads(ctx, stop, workloads) if workloads else []
     samples: list[float] = []
+    # One call can finish inside a single timeslice. A burst is long enough
+    # that the scheduler has to share the core with the background processes.
+    burst = 6
     try:
-        # One discarded sample lets the hogs reach steady state.
+        if procs:
+            time.sleep(0.2)
         perceive(0.0, 16.67, 32.0, 16.67, 0.0, 1, intensity=intensity, min_duration_s=0.0)
         for index in range(repeats):
             started = time.perf_counter()
-            perceive(
-                0.0,
-                16.67,
-                32.0,
-                16.67,
-                0.0,
-                index + 2,
-                intensity=intensity,
-                min_duration_s=0.0,
-            )
-            samples.append(time.perf_counter() - started)
+            for offset in range(burst):
+                perceive(
+                    0.0,
+                    16.67,
+                    32.0,
+                    16.67,
+                    0.0,
+                    index * burst + offset + 2,
+                    intensity=intensity,
+                    min_duration_s=0.0,
+                )
+            samples.append((time.perf_counter() - started) / burst)
     finally:
         stop.set()
         stop_workloads(procs)

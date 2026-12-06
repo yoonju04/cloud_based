@@ -27,6 +27,13 @@
         </Axles>
         <Properties/>
       </Vehicle>
+      <ObjectController>
+        <Controller name="planning_under_test">
+          <Properties>
+            <Property name="esminiController" value="ExternalController"/>
+          </Properties>
+        </Controller>
+      </ObjectController>
     </ScenarioObject>
     <ScenarioObject name="Lead">
       <Vehicle name="LeadVehicle" vehicleCategory="car">

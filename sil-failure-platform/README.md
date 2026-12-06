@@ -18,7 +18,9 @@ This tree is a separate project from the repository-root handoff demo. Install a
 
 결론 문장: *not a Planning logic bug, but stale input consumption due to Perception overrun*. `root_cause`는 사람이 확인하기 전까지 `null`이다.
 
-이 가상머신(4코어)의 프로브는 백그라운드 8프로세스에서 인지 p95 23.1 ms, 최대 27.2 ms, data_age 최대 50 ms였다. 25 ms 마감을 한 번은 넘겼지만, 승격 조건(p95 ≥ 150 ms 그리고 data_age ≥ 120 ms)에는 못 미친다. 그래서 데모는 **`workload-contention+guaranteed-min-overrun`** 으로 올라갔다. 프로세스는 여전히 분리되어 있고 `workload_generator`도 켜져 있다. 하한은 그 위에 얹은 CPU 바쁜 대기이다. 그 조건이 만족되면 하한 없이 `workload-contention`만 쓴다. 250 ms로도 충돌이 없으면 한 번 더 350 ms로 올린다.
+이 가상머신(4코어)의 프로브는 백그라운드 8프로세스에서 인지 p95 23.1 ms, 최대 27.2 ms, data_age 최대 50 ms였다. 25 ms 마감을 한 번은 넘겼지만, 승격 조건(p95 ≥ 150 ms 그리고 data_age ≥ 120 ms)에는 못 미친다. 22코어 Windows PC에서도 같다. 그래서 데모는 **`workload-contention+guaranteed-min-overrun`** 으로 올라갔다. 프로세스는 여전히 분리되어 있고 `workload_generator`도 켜져 있다. 250 ms 하한은 클라우드 노드에서 잰 값이 아니다. 자연 부하만으로 인지가 밀리지 않을 때 그 밀림을 대신 넣는 CPU 바쁜 대기다. 실제 클라우드 노드에서 p95가 조건을 넘으면 하한 없이 `workload-contention`만 쓴다. 250 ms로도 충돌이 없으면 한 번 더 350 ms로 올린다.
+
+프로세스 사이 시각은 `time.perf_counter()`다. Windows의 `time.monotonic()`은 15.625 ms 단위라 지연이 그 격자에 붙는다. `perf_counter`는 Windows에서 QPC이고 프로세스 사이에 공통이다.
 
 ## 왜 월드 틱과 인지를 떼는가
 
@@ -47,7 +49,7 @@ background workloads ─────────► steal CPU from perception on
 | 경로 | 역할 |
 | --- | --- |
 | `autonomy/` | `ObjectState` / `PlanningInput` / `PlanningOutput`, 인지·판단·제어. 로컬과 SIL이 같은 함수를 쓴다 |
-| `adapters/` | `SimulatorAdapter`. esmini(ctypes 또는 기구학 폴백), CARLA 동기 틱, 캡슐 타임라인 |
+| `adapters/` | `SimulatorAdapter`. esmini는 라이브러리가 있으면 자차 위치를 쓰고 선행차를 `SE_GetObjectState`로 읽는다. 없으면 같은 `.xosc` 파라미터의 기구학. CARLA 동기 틱, 캡슐 타임라인 |
 | `runtime/` | 시뮬 시계, 최신값 메일박스, 프로세스 스케줄러 |
 | `telemetry/` | 실행 한 줄의 스키마와 JSONL/Parquet 기록 |
 | `evaluation/` | 시나리오 러너, CPU 부하, 충돌·TTC 오라클. 제품 코드가 여기를 보지 않는다 |
@@ -108,7 +110,8 @@ python -m pip install -e ".[dev]"
 # 로컬 통과 (esmini 없으면 같은 .xosc 파라미터의 1차원 기구학)
 python -m sil_platform.cli run-local --backend esmini
 
-# esmini 공유 라이브러리 또는 CLI가 있을 때
+# esmini 3.12.1. 라이브러리가 열리면 매 틱 자차를 SE_ReportObjectRoadPos로 쓰고
+# 선행차는 SE_GetObjectState로 읽는다. 도로 좌표가 안 나오면 기구학으로 남는다.
 $env:ESMINI_LIB_PATH = "C:\path\to\esmini\bin\esminiLib.dll"
 $env:ESMINI_BIN = "C:\path\to\esmini\bin\esmini.exe"
 python -m sil_platform.cli run-local --backend esmini

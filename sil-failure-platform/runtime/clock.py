@@ -8,10 +8,16 @@ from adapters.kinematics import DT_MS, DT_S
 
 
 class MonotonicWallClock:
-    """`time.monotonic` wrapper. On Linux and Windows the epoch is system-wide."""
+    """High-resolution clock shared by the scheduler and the perception process.
+
+    `time.perf_counter` is QueryPerformanceCounter on Windows and
+    CLOCK_MONOTONIC on Linux, both process-wide. `time.monotonic` on Windows
+    follows GetTickCount64 and only steps by 15.625 ms, which quantizes the
+    latency trace on the CARLA PC.
+    """
 
     def now(self) -> float:
-        return time.monotonic()
+        return time.perf_counter()
 
 
 class SimClock:

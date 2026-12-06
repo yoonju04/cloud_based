@@ -122,6 +122,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="media not found")
         return FileResponse(target)
 
+    @app.post("/api/v1/demo/cloud-sil", tags=["P0"])
+    def demo_cloud_sil(body: IngestBody | None = None):
+        payload = body or IngestBody()
+        return app.state.service.ingest_cloud_sil(
+            tenant_id=payload.tenant_id, project_id=payload.project_id, actor=payload.actor
+        )
+
     @app.post("/api/v1/demo/aeb-137", tags=["P0"])
     def demo_fixture(body: IngestBody | None = None):
         payload = body or IngestBody()

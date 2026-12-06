@@ -165,6 +165,35 @@ $env:CARLA_RUN_DIR = (Resolve-Path .\runs\run_137)
 
 같은 폴더에 `map.xodr`(`Map.to_opendrive()`)와 `poses.json`(매 틱 모든 차량의 월드 좌표)도 남는다. 이 두 파일이 있으면 CARLA 없이 esmini로 같은 장면을 다시 볼 수 있다.
 
+### 클라우드 실험 (12-05): 로컬에선 통과, 클라우드에선 실패, 캡슐로 재현
+
+`1205 클라우드 자료.pdf`의 설계를 따른다. 같은 커밋의 Perception·Planning·Control이 개발자 esmini에서는 **PASS**, 클라우드 SIL에서는 **FAIL**이다. 원인은 알고리즘이 아니라 실행 환경이다. 부하가 걸리면 Perception이 늦고, Planning은 마감을 넘기고, 새 메시지가 도착했는데도 예전 메시지를 계속 읽는다. 그래서 개발자가 로컬에서 그냥 돌리면 재현되지 않는다. 우리 제품은 실패에 영향을 준 **실행 맥락**만 캡슐에 담아 로컬 esmini에서 같은 실패를 다시 일으킨다.
+
+| 폴더 | 역할 |
+|---|---|
+| `autonomy/` | 양쪽에서 같은 알고리즘. `interfaces.py`(ObjectState·PlanningInput·PlanningOutput), `perception.py`, `planning.py`(TTC·제동), `control.py`(PID) |
+| `runtime/` | 시뮬레이터 시계와 별개로 도는 모듈 스케줄, 메시지 버스 |
+| `telemetry/` | 공통 기록기. 문서의 필드(`scheduled_time`·`execution_start/end`·`publish/receive_time`·`consumed_message_id`·payload·state_snapshot) |
+| `adapters/` | `esmini_adapter`(esmini), `replay_adapter`(캡슐 맥락 재생), `kinematic_adapter`(CI용 1차원 대역) |
+| `evaluation/` | `workload_generator`(local / cloud_contention), `scenario_runner`, `failure_oracle` |
+| `our_product/` | `signal_analyzer`, `evidence_agent`, `capsule_builder`, `replay_engine`(재현 에이전트), `verification` |
+
+Inbox의 **클라우드 SIL 실패 가져오기**로 시작한다.
+
+1. **SIL 실행**: 같은 커밋을 `cloud_contention` 부하로 돌린다. t≈12.1s 충돌.
+2. **증거 에이전트**: 정답 없이 텔레메트리만 본다. "새 메시지가 있는데 P190을 27회 소비, 마감 초과 14회, Perception 지연 급증"을 찾고, 맥락 구간을 골라 캡슐을 만든다 (`var/capsules/capsule_RUN_…/`, 문서의 파일 구성).
+3. **재현 에이전트**: 로컬 esmini에서 맥락 없이 돌리면 PASS, 캡슐 맥락으로 재생하면 같은 시각에 FAIL. 소비 메시지 82/82 일치.
+4. **검증 실험**: 지연은 그대로 두고 최신 메시지를 소비하게 하면 PASS → 오래된 입력 소비가 원인 가설 지지, Perception 지연 단독은 기각. Planning에 150 ms 감시를 넣어도 PASS.
+5. **인계**: 개발팀에 Planning 입력 경로 검토를 넘긴다. 원인 확정은 개발자가 한다.
+
+```powershell
+py -m evaluation.scenario_runner --workload local --play              # 로컬: PASS
+py -m evaluation.scenario_runner --workload cloud_contention --play   # 클라우드 대역: FAIL
+py -m evaluation.scenario_runner --timeline var\capsules\capsule_RUN_xxx\execution_timeline.json --play   # 캡슐 재생: FAIL
+```
+
+**한계**: 지금 "클라우드"는 실제 AWS CARLA가 아니라 esmini에 클라우드 부하 워크로드를 건 대역이다. CARLA adapter가 같은 텔레메트리 기록기로 실제 타이밍을 남기면 그걸로 바꾼다. 부하 구간(9.55–10.95s)과 판단 임계값은 "로컬은 여유 있게 통과, 부하에선 접촉"이 되도록 맞춘 값이다.
+
 ### AEB 끼어들기 데모: esmini로 실패 → 재현 → 검증
 
 CARLA 없이 노트북 한 대로 인계 흐름 전체를 실제로 돌린다. esmini는 [릴리스](https://github.com/esmini/esmini/releases)의 `esmini-demo_Windows.zip`을 풀어 두고 API를 띄우기 전에 `ESMINI_HOME`을 둔다.

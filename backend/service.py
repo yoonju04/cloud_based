@@ -57,6 +57,21 @@ class InvestigationService:
     def open_viewer(self, capsule_id: str, *, planning: str, actor: str) -> dict:
         if self.esmini is None:
             raise PlatformError("esmini_missing", "이 머신에 esmini가 없다. ESMINI_HOME을 두고 API를 다시 띄운다.", 409)
+
+        def _timing(session):
+            from backend import timing_flow
+
+            capsule = self._capsule(session, capsule_id)
+            document = self._revision(session, capsule).document
+            if document.get("source", {}).get("kind") != "timing":
+                return None
+            out = timing_flow.open_viewer(self, document, planning)
+            self._audit(session, capsule.id, actor, "OpenViewer", out)
+            return {"opened": True, **out}
+
+        opened = self._tx(_timing)
+        if opened is not None:
+            return opened
         if planning not in esmini_aeb.PLANNING:
             raise PlatformError("bad_planning", "planning은 buggy 또는 reference", 400)
 
@@ -68,6 +83,16 @@ class InvestigationService:
                     "command": f"py -m sim_stack.esmini_aeb --play --planning {planning}"}
 
         return self._tx(_open)
+
+    def ingest_cloud_sil(self, *, tenant_id: str, project_id: str, actor: str) -> dict:
+        from backend import timing_flow
+
+        def _ingest(session):
+            capsule = timing_flow.ingest(self, session, tenant_id=tenant_id, project_id=project_id, actor=actor, now=_now())
+            session.flush()
+            return self._detail(session, capsule)
+
+        return self._tx(_ingest)
 
     def ingest_carla(self, *, tenant_id: str, project_id: str, actor: str) -> dict:
         return self._tx(lambda session: self._ingest_carla(session, tenant_id, project_id, actor))
@@ -331,6 +356,12 @@ class InvestigationService:
     def _reproduce(self, session, capsule_id: str, actor: str) -> dict:
         capsule = self._capsule(session, capsule_id)
         revision = self._revision(session, capsule)
+        if revision.document.get("source", {}).get("kind") == "timing":
+            from backend import timing_flow
+
+            timing_flow.reproduce(self, session, capsule, revision, actor)
+            session.flush()
+            return self._detail(session, capsule)
         if revision.document.get("source", {}).get("kind") == "carla":
             if self.esmini is None:
                 raise PlatformError(
@@ -406,6 +437,12 @@ class InvestigationService:
         capsule = self._capsule(session, capsule_id)
         revision = self._revision(session, capsule)
         if revision.document.get("source", {}).get("kind") == "carla":
+            return self._detail(session, capsule)
+        if revision.document.get("source", {}).get("kind") == "timing":
+            from backend import timing_flow
+
+            timing_flow.diagnose(self, session, capsule, revision, actor)
+            session.flush()
             return self._detail(session, capsule)
         report = DiagnosisOrchestrator().run(revision.document)
         if report.root_cause is not None:
@@ -661,7 +698,8 @@ class InvestigationService:
         experiment.approval_status = "approved"
         experiment.result = {**(experiment.result or {}), "approved_by": actor}
         hypothesis = session.get(Hypothesis, experiment.hypothesis_id) if experiment.hypothesis_id else None
-        if hypothesis is not None:
+        # Two experiments can test one hypothesis; once supported it stays supported.
+        if hypothesis is not None and hypothesis.state in ("proposed", "inconclusive"):
             assert_transition(hypothesis.state, "testing")
             hypothesis.state = "testing"
             hypothesis.updated_at = _now()
@@ -679,7 +717,11 @@ class InvestigationService:
                 "GPU 재실행은 개발자 승인(task token) 전에는 시작하지 않는다",
                 409,
             )
-        if experiment.execution_status != "succeeded":
+        if experiment.execution_status != "succeeded" and (experiment.changeset or {}).get("kind") == "timing":
+            from backend import timing_flow
+
+            timing_flow.run_experiment(self, session, capsule, experiment, actor)
+        elif experiment.execution_status != "succeeded":
             outcome = self.runner.run(experiment.changeset)
             experiment.execution_status = outcome["execution_status"]
             experiment.verdict = outcome["verdict"]
@@ -718,6 +760,10 @@ class InvestigationService:
         card = assemble_card(document=revision.document, hypotheses=hypotheses, experiments=experiments)
         if revision.document.get("source", {}).get("kind") == "carla":
             card = {**card, **_carla_handoff_sections(revision.document)}
+        if revision.document.get("source", {}).get("kind") == "timing":
+            from backend import timing_flow
+
+            card = {**card, **timing_flow.handoff_sections(revision.document, experiments)}
         receipts = [
             self.notifier.send(channel, {"capsule_id": capsule.id, "to_team": card["to_team"]})
             for channel in ("jira", "slack")

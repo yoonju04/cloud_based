@@ -43,6 +43,12 @@ include = [
     "p3_enterprise*",
     "backend*",
     "carla_capture*",
+    "autonomy*",
+    "runtime*",
+    "telemetry*",
+    "adapters*",
+    "evaluation*",
+    "our_product*",
 ]
 
 [tool.pytest.ini_options]

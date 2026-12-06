@@ -42,6 +42,10 @@ type View = {
     manifest?: Record<string, unknown>;
     signals?: { t: number; topic: string; value: number | string }[];
     scenario?: { format: string; file: string; road: string };
+    timing_table?: { t_ms: number; latest: string; consumed: string; age_ms: number | null; deadline_miss: boolean; target_accel: number }[];
+    evidence_steps?: { tool: string; summary: string }[];
+    capsule_files?: Record<string, unknown>;
+    capsule_folder?: string;
   };
 };
 
@@ -100,7 +104,7 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
     }
   }
 
-  async function openViewer(planning: "buggy" | "reference") {
+  async function openViewer(planning: string) {
     setError(null);
     setNotice(null);
     try {
@@ -124,6 +128,7 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
 
   const isCarla = doc.source?.kind === "carla";
   const isEsmini = doc.source?.kind === "esmini";
+  const isTiming = doc.source?.kind === "timing";
   const suspicious = doc.suspicious_window ?? (isCarla ? doc.window : { t_start: round(failure - 2.5), t_end: failure });
   const repro = view.experiments.find((item) => item.mode === "open_loop");
   const compare = view.experiments.filter((item) => item.mode !== "open_loop");
@@ -195,6 +200,7 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
                   <div className="block-body small">{doc.source?.label}. 앞차가 {String(doc.manifest?.cut_in_distance_m ?? 12)} m 앞으로 끼어들어 {String(doc.manifest?.lead_decel_mps2 ?? 6)} m/s² 로 급제동한다. 자차는 테스트 대상 판단 함수가 제어한다.</div>
                 </article>
               )}
+              {isTiming && <TimingOverview doc={doc} onView={openViewer} />}
               {frame && (
                 <div className="frame">
                   <img alt={`CARLA 전방 t=${frame.t}s`} src={media(frame.file)} />
@@ -234,7 +240,9 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
           {step === "reproduce" && (
             <>
               <SectionHead title="재현" hint="캡슐의 시드·맵·빌드로 같은 실패를 다시 일으킨다" />
-              {isCarla ? (
+              {isTiming ? (
+                <TimingRepro run={repro} busy={busy} onRun={() => act(`/api/v1/capsules/${id}/reproduce`)} onView={openViewer} />
+              ) : isCarla ? (
                 <CarlaRepro run={repro} busy={busy} scenario={doc.failure_context.scenario_id} failure={failure}
                   onRun={() => act(`/api/v1/capsules/${id}/reproduce`)} />
               ) : repro ? (
@@ -325,6 +333,9 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
                             )}
                             {!item.verdict && item.approval_status !== "pending" && (
                               <button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/experiments/${item.id}/run`)}>실행</button>
+                            )}
+                            {item.verdict && isTiming && typeof item.changeset?.experiment === "string" && (
+                              <button className="btn" onClick={() => openViewer(item.changeset?.experiment === "consume-latest" ? "replay-latest" : "replay-guard")}>esmini로 보기</button>
                             )}
                             {item.verdict && isEsmini && item.name.includes("reference") && (
                               <button className="btn" onClick={() => openViewer("reference")}>esmini로 보기</button>
@@ -449,6 +460,116 @@ function Inspector({ view, doc }: { view: View; doc: View["document"] }) {
 
 function Fragment({ k, v }: { k: string; v: string }) {
   return <><dt>{k}</dt><dd>{v}</dd></>;
+}
+
+function TimingOverview({ doc, onView }: { doc: View["document"]; onView: (mode: string) => void }) {
+  const files = Object.keys(doc.capsule_files ?? {});
+  return (
+    <>
+      <article className="block">
+        <div className="block-head">
+          <h2>Planning이 실제로 소비한 메시지</h2>
+          <span className="small">텔레메트리 · 첫 이상 전후</span>
+        </div>
+        <div className="table-wrap" style={{ border: 0, borderRadius: 0 }}>
+          <table>
+            <thead><tr><th>Planning 실행 시각</th><th>최신 생성 메시지</th><th>실제 소비 메시지</th><th>데이터 나이</th><th>마감</th><th>목표 가속</th></tr></thead>
+            <tbody>
+              {(doc.timing_table ?? []).map((row) => {
+                const stale = row.consumed && row.latest && row.consumed < row.latest;
+                return (
+                  <tr key={row.t_ms} style={stale ? { background: "rgba(229,72,77,0.08)" } : undefined}>
+                    <td className="num">{row.t_ms.toLocaleString()} ms</td>
+                    <td className="mono">{row.latest}</td>
+                    <td className="mono" style={stale ? { color: "#ff9a9d" } : undefined}>{row.consumed}</td>
+                    <td className="num">{row.age_ms === null ? "—" : `${Math.round(row.age_ms)} ms`}</td>
+                    <td>{row.deadline_miss ? <span className="chip rejected">miss</span> : <span className="small">ok</span>}</td>
+                    <td className="num">{row.target_accel.toFixed(2)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </article>
+      <article className="block">
+        <div className="block-head">
+          <h2>증거 에이전트</h2>
+          <span className="row">
+            <button className="btn" onClick={() => onView("cloud")}>클라우드 실행 보기</button>
+            <button className="btn" onClick={() => onView("local")}>로컬 실행 보기</button>
+          </span>
+        </div>
+        <div className="block-body">
+          <ol className="clean">
+            {(doc.evidence_steps ?? []).map((step, i) => <li key={i}><span className="mono">{step.tool}</span> — {step.summary}</li>)}
+          </ol>
+          {files.length > 0 && (
+            <>
+              <h3>캡슐 파일</h3>
+              <p className="mono small" style={{ margin: 0 }}>{doc.capsule_folder}</p>
+              <p className="mono small" style={{ margin: "2px 0 0" }}>{files.join(" · ")}</p>
+            </>
+          )}
+        </div>
+      </article>
+    </>
+  );
+}
+
+type TimingResult = Experiment["result"] & {
+  reproduction_verdict?: string;
+  rows?: { run: string; where: string; verdict: string; failure_time_s: number | null; min_gap_m: number | null }[];
+  steps?: { tool: string; summary: string }[];
+};
+
+function TimingRepro({ run, busy, onRun, onView }: { run?: Experiment; busy: boolean; onRun: () => void; onView: (mode: string) => void }) {
+  const result = run?.result as TimingResult | undefined;
+  return (
+    <article className="block">
+      <div className="block-head">
+        <h2>재현 에이전트 · 캡슐 맥락으로 로컬 esmini에서</h2>
+        <span className="row">
+          {result?.reproduction_verdict && <span className={`chip ${result.reproduction_verdict === "reproduced" ? "supported" : "rejected"}`}>{result.variability}</span>}
+          <button className={`btn ${run ? "" : "primary"}`} disabled={busy} onClick={onRun}>{busy ? "실행 중…" : run ? "다시 실행" : "재현 에이전트 실행"}</button>
+        </span>
+      </div>
+      <div className="block-body">
+        {!run && (
+          <p className="small" style={{ margin: 0 }}>
+            클라우드 전체 환경 없이 캡슐에 담긴 실행 맥락(메시지 도착 시각, 모듈 실행 시각, Planning이 실제로 소비한 메시지)만으로
+            이 PC의 esmini에서 같은 커밋을 다시 돌린다. 맥락 없이 돌린 결과와 나란히 비교한다.
+          </p>
+        )}
+        {result && <p style={{ margin: "0 0 10px" }}>{result.summary}</p>}
+        {result?.rows && (
+          <div className="table-wrap" style={{ marginBottom: 10 }}>
+            <table>
+              <thead><tr><th>실행</th><th>환경</th><th>판정</th><th>접촉 시각</th><th>최소 간격</th><th /></tr></thead>
+              <tbody>
+                {result.rows.map((row, i) => (
+                  <tr key={row.run}>
+                    <td>{row.run}</td>
+                    <td className="small">{row.where}</td>
+                    <td><span className={`chip ${row.verdict === "PASS" ? "supported" : "rejected"}`}>{row.verdict}</span></td>
+                    <td className="num">{row.failure_time_s === null ? "—" : `${row.failure_time_s.toFixed(2)} s`}</td>
+                    <td className="num">{row.min_gap_m === null ? "—" : `${row.min_gap_m.toFixed(2)} m`}</td>
+                    <td><button className="btn" onClick={() => onView(["cloud", "local", "replay"][i])}>esmini로 보기</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {result?.steps && (
+          <>
+            <h3>에이전트 단계</h3>
+            <ol className="clean">{result.steps.map((step, i) => <li key={i}><span className="mono">{step.tool}</span> — {step.summary}</li>)}</ol>
+          </>
+        )}
+      </div>
+    </article>
+  );
 }
 
 type ReproResult = Experiment["result"] & {

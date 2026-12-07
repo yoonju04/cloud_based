@@ -58,7 +58,7 @@ class Actor:
         self.id, self.world, self.kind, self.tf, self.parent = Actor.count, world, kind, tf, parent
         self.v, self.w, self.control, self.alive = Vec(), 0.0, VehicleControl(), True
         self.bounding_box = NS(extent=Vec(2.25, 0.9, 0.75), location=Vec(0.0, 0.0, 0.75))
-        self.physics = NS(wheels=[NS(tire_friction=3.5) for _ in range(4)])
+        self.physics = NS(mass=1800.0, wheels=[NS(tire_friction=3.5, max_brake_torque=800.0, radius=35.5) for _ in range(4)])
         self.callback = None
 
     def get_transform(self):
@@ -94,7 +94,8 @@ class Actor:
     def move(self, dt):
         if self.control.brake > 0 or self.control.steer:
             speed = math.hypot(self.v.x, self.v.y)
-            speed = max(0.0, speed - 8.0 * self.control.brake * dt)
+            torque = sum(w.max_brake_torque for w in self.physics.wheels)
+            speed = max(0.0, speed - torque * self.control.brake / (self.physics.mass * 0.355) * dt)
             self.w = math.degrees(speed * math.tan(self.control.steer * math.radians(70)) / 2.85)
             h = math.radians(self.tf.rotation.yaw + self.w * dt)
             self.v = Vec(speed * math.cos(h), speed * math.sin(h))

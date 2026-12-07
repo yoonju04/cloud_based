@@ -1,6 +1,8 @@
 """CARLA 0.9.15 world: real actors, ray-traced line of sight, real tyres under braking.
 
-NOT RUN YET on a CARLA server. The logic is tested against `tests/fake_carla.py`.
+First run on CARLA 0.9.15, Town04_Opt, 2026-12-06: the car reached 5.2-5.3 m/s^2 for
+a 7.5 request, dry and wet alike, so the brakes and not the tyres were the limit.
+`_fit_brakes` was added for that and has not been run on a server yet.
 
 * The other cars follow the scenario with target velocities along the lane.
 * The ego cruises the same way until the stack asks for braking. From then on it
@@ -30,7 +32,7 @@ SETTLE_TICKS = 40
 MIN_POINTS = 5
 MAX_BEND_DEG = 15.0
 DRY_G = 0.93  # middle of 0.90-0.96 g on dry asphalt, same study as the wet value
-FULL_BRAKE_MPS2 = 8.0  # deceleration assumed for brake=1; the trim below corrects it
+FULL_BRAKE_MPS2 = 12.0  # brakes are sized for this, so the tyres decide how hard the car can stop
 
 
 class CarlaWorld(World):
@@ -75,13 +77,7 @@ class CarlaWorld(World):
         for spec in self.sc.others:
             blueprint = library.find("vehicle.tesla.model3")
             self.others[spec.name] = self._spawn(blueprint, EGO_START_M + spec.ahead_m + 5.0, spec.lateral_m)
-        if self.realism.friction_g is not None:
-            physics = self.ego.get_physics_control()
-            wheels = list(physics.wheels)
-            for wheel in wheels:
-                wheel.tire_friction *= self.realism.friction_g / DRY_G
-            physics.wheels = wheels
-            self.ego.apply_physics_control(physics)
+        self._fit_brakes()
         for _ in range(SETTLE_TICKS):
             self.world.tick()
         # Spawning used an assumed length. Now the real boxes are known, set exact bumper distances.
@@ -113,6 +109,21 @@ class CarlaWorld(World):
         self._actors.append(actor)
         actor.apply_control(self.carla.VehicleControl(manual_gear_shift=True, gear=0))  # neutral: no engine braking while cruising
         return actor
+
+    def _fit_brakes(self) -> None:
+        """Brakes strong enough for the request in both setups; wet tyres only in SIL."""
+        physics = self.ego.get_physics_control()
+        wheels = list(physics.wheels)
+        before = [(w.max_brake_torque, w.tire_friction, w.radius) for w in wheels]
+        for wheel in wheels:
+            radius_m = wheel.radius / 100.0  # CARLA 0.9 gives centimetres
+            wheel.max_brake_torque = max(wheel.max_brake_torque, physics.mass * FULL_BRAKE_MPS2 * radius_m / len(wheels))
+            if self.realism.friction_g is not None:
+                wheel.tire_friction *= self.realism.friction_g / DRY_G
+        physics.wheels = wheels
+        self.ego.apply_physics_control(physics)
+        self.notes = {"mass_kg": physics.mass, "wheels_before_torque_friction_radius": before,
+                      "brake_torque": wheels[0].max_brake_torque, "tire_friction": wheels[0].tire_friction}
 
     def _add_lidar(self, library) -> None:
         blueprint = library.find("sensor.lidar.ray_cast_semantic")
@@ -185,9 +196,9 @@ class CarlaWorld(World):
         measured = (speed - self._last_speed) / self.dt
         self._last_speed = speed
         if abs(accel - self._last_request) < 1e-3:  # not while pressure is still building up
-            self._trim = max(0.0, min(0.5, self._trim + 0.01 * (measured - accel)))
+            self._trim = max(-0.4, min(0.4, self._trim + 0.01 * (measured - accel)))
         self._last_request = accel
-        pedal = min(1.0, -accel / FULL_BRAKE_MPS2 + self._trim) if accel < -0.01 else 0.0
+        pedal = max(0.0, min(1.0, -accel / FULL_BRAKE_MPS2 + self._trim)) if accel < -0.01 else 0.0
         s, _ = self.locate(self.ego)
         ahead, now = self.pose(s + 8.0, 0.0), self.ego.get_transform()
         bearing = math.degrees(math.atan2(ahead.location.y - now.location.y, ahead.location.x - now.location.x))

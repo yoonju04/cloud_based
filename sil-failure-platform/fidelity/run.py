@@ -25,6 +25,7 @@ class Result:
     brake_request_s: float | None = None
     phantom_brake: bool = False  # braked before anything happened, so a PASS here is luck
     first_seen_s: dict[str, float] = field(default_factory=dict)
+    notes: dict = field(default_factory=dict)  # what the simulator's car was set to
     ticks: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
@@ -48,7 +49,7 @@ def run(scenario: Scenario, realism: Realism, backend: str = "esmini", *, seed: 
     rng = random.Random(seed)
     world = world or make_world(backend, scenario, realism, viewer=viewer)
     stack, brake = Stack(DT_S), BrakeActuator(realism, DT_S)
-    result = Result(scenario.key, asdict(realism), world.name, seed)
+    result = Result(scenario.key, asdict(realism), world.name, seed, notes=getattr(world, "notes", {}))
     every = round(1.0 / (realism.lidar_hz * DT_S))
     wall = time.perf_counter()
     try:
@@ -80,7 +81,10 @@ def run(scenario: Scenario, realism: Realism, backend: str = "esmini", *, seed: 
             hit = next((c for c in others.values() if overlaps(ego, c)), None)
             if hit is not None or getattr(world, "collided", False):
                 result.verdict, result.contact_s = "FAIL", t
-                result.contact_speed_mps = round(ego.speed - (hit.speed if hit else 0.0), 3)
+                # One tick earlier: at contact a physics engine has already changed the speeds.
+                before = result.ticks[-2]
+                name = min(before["cars"], key=lambda n: abs(before["cars"][n]["gap"]) + 10 * (abs(before["cars"][n]["lateral"]) > 1.8))
+                result.contact_speed_mps = round(before["ego_speed"] - before["cars"][name]["speed"], 3)
                 break
             if not world.running() or (ego.speed < 0.01 and t > 1.0):
                 break

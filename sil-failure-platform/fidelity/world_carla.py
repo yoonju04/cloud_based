@@ -1,10 +1,9 @@
 """CARLA 0.9.15 world: real actors, ray-traced line of sight, real tyres under braking.
 
-Run twice on CARLA 0.9.15, Town04_Opt, 2026-12-06; the README has the numbers. Run 1:
-brakes limited to 5.3 m/s^2 (four wheels of 800 Nm on 1696 kg), fixed by `_fit_car`.
-Run 2: 7.4 m/s^2 as asked, but 18-20 m/s^2 once below 6 m/s, because the default tyres
-grip at about 2 g. `_fit_car` now brakes the car before the scenario and adjusts the tyres
-until the grip is the one the setup states. That has not been run on a server yet.
+Run three times on CARLA 0.9.15, Town04_Opt, 2026-12-06; the README has the numbers. Run 1:
+brakes limited to 5.3 m/s^2 (four wheels of 800 Nm on 1696 kg). Run 2: 18-20 m/s^2 once below
+6 m/s, because the default tyres grip at about 2 g. `_fit_car` fixes both: it sizes the brakes
+and adjusts the tyres until a full stop has the grip the setup states. Run 3 confirmed it.
 
 * The other cars follow the scenario with target velocities along the lane.
 * The ego cruises the same way until the stack asks for braking. From then on it
@@ -31,6 +30,7 @@ from fidelity.scenarios import CAR_WIDTH_M, LANE_WIDTH_M, Scenario
 from fidelity.world import Car, World
 
 ROUTE_M = 260
+SHORT_ROUTE_M = 180  # still longer than any scenario needs before the ego has stopped
 EGO_START_M = 12.0
 SETTLE_TICKS = 40
 MIN_POINTS = 5
@@ -350,24 +350,27 @@ def wrap(degrees: float) -> float:
 
 
 def find_route(carla_map) -> list:
-    """The straightest ROUTE_M without junctions and with a same-direction left lane, one waypoint per metre.
+    """The straightest stretch without junctions and with a same-direction left lane, one waypoint per metre.
 
-    Straight matters: around a bend the ego can see past the car ahead.
+    Straight matters: around a bend the ego can see past the car ahead. Starts are taken
+    every 20 m of every lane: on Town04_Opt no spawn point has ROUTE_M of such road after it.
     """
-    best, best_bend = None, MAX_BEND_DEG
-    for spawn in carla_map.get_spawn_points():
-        waypoint, route = carla_map.get_waypoint(spawn.location), []
-        yaw, bend = waypoint.transform.rotation.yaw, 0.0
-        while waypoint is not None and not waypoint.is_junction and len(route) < ROUTE_M and bend < best_bend:
-            left = waypoint.get_left_lane()
-            if left is None or str(left.lane_type) != "Driving" or left.lane_id * waypoint.lane_id <= 0:
-                break
-            route.append(waypoint)
-            bend = max(bend, abs(wrap(waypoint.transform.rotation.yaw - yaw)))
-            following = waypoint.next(1.0)
-            waypoint = following[0] if following else None
-        if len(route) == ROUTE_M and bend < best_bend:
-            best, best_bend = route, bend
-    if best is None:
-        raise RuntimeError(f"{carla_map.name} has no nearly straight {ROUTE_M} m stretch with a left lane. Set CARLA_TOWN=Town04 and run again.")
-    return best
+    starts = [carla_map.get_waypoint(p.location) for p in carla_map.get_spawn_points()] + list(carla_map.generate_waypoints(20.0))
+    for length in (ROUTE_M, SHORT_ROUTE_M):
+        best, best_bend = None, MAX_BEND_DEG
+        for waypoint in starts:
+            route, bend = [], 0.0
+            yaw = waypoint.transform.rotation.yaw
+            while waypoint is not None and not waypoint.is_junction and len(route) < length and bend < best_bend:
+                left = waypoint.get_left_lane()
+                if left is None or str(left.lane_type) != "Driving" or left.lane_id * waypoint.lane_id <= 0:
+                    break
+                route.append(waypoint)
+                bend = max(bend, abs(wrap(waypoint.transform.rotation.yaw - yaw)))
+                following = waypoint.next(1.0)
+                waypoint = following[0] if following else None
+            if len(route) == length and bend < best_bend:
+                best, best_bend = route, bend
+        if best is not None:
+            return best
+    raise RuntimeError(f"{carla_map.name} has no nearly straight {SHORT_ROUTE_M} m stretch with a left lane. Set CARLA_TOWN=Town04 and run again.")

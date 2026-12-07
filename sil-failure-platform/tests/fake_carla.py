@@ -132,7 +132,8 @@ class World:
         self.settings = NS(**vars(s))
 
     def get_map(self):
-        return NS(name="FakeTown", get_spawn_points=lambda: [Transform()], get_waypoint=lambda loc: Waypoint(0.0))
+        return NS(name="FakeTown", get_spawn_points=lambda: [Transform()], get_waypoint=lambda loc: Waypoint(0.0),
+                  generate_waypoints=lambda d: [Waypoint(0.0)])
 
     def get_blueprint_library(self):
         return NS(find=lambda kind: NS(id=kind, set_attribute=lambda k, v: None))

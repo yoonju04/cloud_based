@@ -6,6 +6,7 @@ import os
 import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -126,3 +127,24 @@ def test_sweep_on_one_server_survives_a_crash(tmp_path, monkeypatch, capsys):
     assert "crashed: time-out" in out and "12.0" in out.split("부딪힌 값:")[1]
     assert len(list((tmp_path / "sweep_cut_in_carla").glob("*.json"))) == 8 * 3 - 1
     assert not any(a.alive for a in fake_carla.Client.shared.actors)
+
+
+@pytest.mark.parametrize("road_m, expected", [(300, 260), (200, 180), (100, None)])
+def test_route_is_found_away_from_the_spawn_points(road_m, expected):
+    """As on Town04_Opt: the only spawn point stands 50 m before the end of a good road."""
+
+    class Road(fake_carla.Waypoint):
+        @property
+        def is_junction(self):
+            return self.s >= road_m
+
+        def next(self, d):
+            return [Road(self.s + d)]
+
+    town = SimpleNamespace(name="T", get_spawn_points=lambda: [fake_carla.Transform()], get_waypoint=lambda loc: Road(road_m - 50.0),
+                           generate_waypoints=lambda d: [Road(float(s)) for s in range(0, road_m, int(d))])
+    if expected is None:
+        with pytest.raises(RuntimeError, match="no nearly straight"):
+            world_carla.find_route(town)
+    else:
+        assert len(world_carla.find_route(town)) == expected

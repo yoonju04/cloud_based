@@ -47,28 +47,32 @@ python -m fidelity.cli sweep cut_in
 
 ## CARLA 0.9.15
 
-첫 실행 (2026-12-06, Town04_Opt, 시드 1). 자차가 7.5 m/s²를 요청했는데 CARLA에서는 5.2–5.3 m/s²만 나왔다. 그 감속을 esmini에 넣으면 네 판정이 모두 같다.
+두 번 돌렸고 (2026-12-06, Town04_Opt, 시드 1), 두 번 다 CARLA 차가 위 표의 조건과 다르게 설정돼 있었다.
 
-| | CARLA | esmini, 감속 5.3 m/s² |
-|---|---|---|
-| A 로컬 | 충돌 4.8 s | 충돌 5.0 s |
-| A SIL | 충돌 4.2 s | 충돌 4.3 s |
-| B 로컬 | PASS 2.8 m | PASS 2.0 m |
-| B SIL | 충돌 4.4 s | 충돌 4.3 s |
+| | 1차 CARLA | 2차 CARLA | 2차를 esmini에서 재현 |
+|---|---|---|---|
+| A 로컬 | 충돌 | PASS 4.83 m | PASS 4.92 m |
+| A SIL | 충돌 | PASS 0.33 m | PASS 0.33 m |
+| B 로컬 | PASS 2.83 m | PASS 11.23 m | PASS 11.12 m |
+| B SIL | 충돌 | PASS 1.56 m | PASS 0.33 m |
 
-B는 로컬만 통과해서 의도대로다. A는 로컬도 부딪혀서 SIL 조건 탓이라고 할 수 없다. 마른 노면과 젖은 노면의 감속이 같아 타이어가 아니라 브레이크가 한계였다고 보고, 브레이크 토크를 차 무게에 맞추도록 고쳤다. **고친 뒤에는 아직 CARLA에서 돌려보지 않았다.**
+- 1차: 요청 7.5 m/s²에 5.3 m/s²만 나왔다. 바퀴 네 개의 브레이크 토크가 800 Nm, 차가 1696 kg이라 그만큼이 한계다. 토크를 차 무게에 맞췄고 2차에서 7.4 m/s²가 나왔다.
+- 2차: 6 m/s 아래에서 18–20 m/s²(약 2 g)로 섰다. CARLA 기본 타이어의 접지력이 젖은 노면 0.8 g보다 훨씬 크다. 접지력을 표의 노면에 맞췄다.
+- 2차: 정지 차량이 조금만 삐져나와도 보였다. esmini와 같은 기준(폭의 1/4)으로 맞췄다.
+
+2차의 저속 감속과 인식 기준을 esmini에 넣으면 네 판정이 모두 같다. **마지막 두 수정 뒤에는 아직 CARLA에서 돌려보지 않았다.** 그 결과가 통과여도 SIL 값을 키우지 않는다. `sweep`으로 장면을 훑어 로컬만 통과하는 구간을 찾는다.
 
 ```powershell
 # CarlaUE4.exe를 먼저 켠다. carla 0.9.15 파이썬 패키지가 필요하다.
 $env:CARLA_TOWN = "Town04"
-python -m fidelity.cli run cut_in local --backend carla
-python -m fidelity.cli run cut_in sil --backend carla
-python -m fidelity.cli run hidden_stopped_car local --backend carla
+python -m fidelity.cli sweep hidden_stopped_car --backend carla
+python -m fidelity.cli sweep cut_in --backend carla
+# 한 장면만
 python -m fidelity.cli run hidden_stopped_car sil --backend carla
 ```
 
 - 차를 실제로 만들고 카메라가 따라간다. 다른 차는 시나리오대로 움직이고, 자차는 브레이크를 밟는 순간부터 CARLA의 타이어와 서스펜션으로 선다.
 - 무엇이 보이는지는 자차 앞 범퍼의 semantic 라이다가 정한다. CARLA가 광선을 쏘므로 가려진 차에는 점이 찍히지 않는다. 물체 검출 모델은 쓰지 않는다.
 - 브레이크 반응 지연은 CARLA가 계산하지 않아서 우리가 넣는다.
-- CARLA의 `tire_friction`은 노면 마찰계수가 아니다. 끝에 나오는 `strongest braking` 값을 확인한다.
+- CARLA의 `tire_friction`은 노면 마찰계수가 아니다. 2차 실행에서 잰 값으로 환산했으니 최대 감속이 로컬 9.1, SIL 7.8 m/s²를 넘지 않는지 확인한다.
 - 진행 상황은 0.5초마다 화면에, 매 틱은 `artifacts/fidelity/*.progress.jsonl`에 남는다. 죽으면 `*.crash.txt`가 생긴다.

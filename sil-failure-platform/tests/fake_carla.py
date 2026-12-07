@@ -95,7 +95,11 @@ class Actor:
         if self.control.brake > 0 or self.control.steer:
             speed = math.hypot(self.v.x, self.v.y)
             torque = sum(w.max_brake_torque for w in self.physics.wheels)
-            speed = max(0.0, speed - torque * self.control.brake / (self.physics.mass * 0.355) * dt)
+            wanted = torque * self.control.brake / (self.physics.mass * 0.355)
+            grip = 5.9 * self.physics.wheels[0].tire_friction
+            if 0 < speed < 6.0 and self.control.brake > 0:
+                wanted = grip  # wheels lock at low speed, as in the second real run
+            speed = max(0.0, speed - min(wanted, grip) * dt)
             self.w = math.degrees(speed * math.tan(self.control.steer * math.radians(70)) / 2.85)
             h = math.radians(self.tf.rotation.yaw + self.w * dt)
             self.v = Vec(speed * math.cos(h), speed * math.sin(h))
@@ -155,7 +159,7 @@ class World:
             else:
                 boxes = {c.id: c.box() for c in rest}
                 seen = [i for i, b in boxes.items() if in_sight(ego.box(), b, list(boxes.values()))]
-                sensor.callback([NS(object_idx=i) for i in seen for _ in range(3)] + [NS(object_idx=0)])
+                sensor.callback([NS(object_idx=i, point=Vec(30.0, y, 0.0)) for i in seen for y in (-0.8, 0.0, 0.8)] + [NS(object_idx=0, point=Vec())])
 
 
 def _side(a, b):

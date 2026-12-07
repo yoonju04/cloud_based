@@ -72,12 +72,22 @@ def demo(backend: str) -> int:
 
 def sweep(key: str, backend: str, seeds: int) -> int:
     sc = build(key)
-    print(f"{sc.title} — {sc.sweep}\n값 | 로컬 | SIL 충돌 | 헛브레이크")
+    print(f"{sc.title} — {sc.sweep}\n값 | 로컬 | SIL 충돌 | 헛브레이크 | 최대 감속 m/s²")
+    folder = OUT / f"sweep_{key}_{backend}"
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def one(value: float, level: str, seed: int) -> Result:
+        result = run(build(key, value), LEVELS[level], backend, seed=seed)
+        (folder / f"{value}_{level}_{seed}.json").write_text(json.dumps(result.to_dict()), encoding="utf-8")
+        return result
+
     for value in sc.sweep_values:
-        local = run(build(key, value), LOCAL, backend)
-        sil = [run(build(key, value), SIL, backend, seed=s) for s in range(seeds)]
+        local = one(value, "local", 0)
+        sil = [one(value, "sil", s) for s in range(seeds)]
         shown = "충돌" if local.verdict == "FAIL" else f"PASS {local.min_gap_m:.1f} m"
-        print(f"{value:>5} | {shown} | {sum(r.verdict == 'FAIL' for r in sil)}/{seeds} | {sum(r.phantom_brake for r in sil)}/{seeds}", flush=True)
+        strongest = max(strongest_braking(r) for r in (local, *sil))
+        print(f"{value:>5} | {shown} | {sum(r.verdict == 'FAIL' for r in sil)}/{seeds} | {sum(r.phantom_brake for r in sil)}/{seeds} | {strongest:.1f}", flush=True)
+    print(f"saved in {folder}")
     return 0
 
 
@@ -94,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--play", action="store_true", help="esmini window")
     many = sub.add_parser("sweep")
     many.add_argument("scenario", choices=sorted(BUILDERS))
-    many.add_argument("--seeds", type=int, default=20)
+    many.add_argument("--seeds", type=int, default=None, help="noise seeds per value (esmini 20, carla 3)")
     sub.add_parser("demo")
     for command in sub.choices.values():
         command.add_argument("--backend", choices=("esmini", "carla", "python"), default="esmini")
@@ -102,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "run":
         run_and_save(args.scenario, args.level, args.backend, seed=args.seed, play=args.play)
         return 0
-    return sweep(args.scenario, args.backend, args.seeds) if args.command == "sweep" else demo(args.backend)
+    return sweep(args.scenario, args.backend, args.seeds or (3 if args.backend == "carla" else 20)) if args.command == "sweep" else demo(args.backend)
 
 
 if __name__ == "__main__":

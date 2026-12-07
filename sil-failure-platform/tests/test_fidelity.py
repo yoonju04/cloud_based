@@ -89,6 +89,8 @@ def test_carla_adapter_logic_against_a_fake_server(key, realism):
     assert result.verdict == reference.verdict
     assert result.brake_request_s == pytest.approx(reference.brake_request_s, abs=0.2)
     # The fake car leaves the factory able to stop at 5 m/s^2, like the first real run.
-    assert strongest_braking(result) == pytest.approx(7.5, abs=0.3)
+    # Its tyres would stop at 20 m/s^2 when slow; no setup may exceed the road it states.
+    road = (realism.friction_g or 0.93) * 9.81
+    assert 7.0 < strongest_braking(result) < road + 0.2
     assert all(abs(t["cars"][o.name]["lateral"] - o.lateral_at(t["t"])) < 0.4 for t in result.ticks for o in sc.others)
     assert not any(a.alive for a in server.actors) and server.settings.synchronous_mode is False

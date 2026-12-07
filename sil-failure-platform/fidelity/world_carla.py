@@ -1,17 +1,20 @@
 """CARLA 0.9.15 world: real actors, ray-traced line of sight, real tyres under braking.
 
-First run on CARLA 0.9.15, Town04_Opt, 2026-12-06: the car reached 5.2-5.3 m/s^2 for
-a 7.5 request, dry and wet alike, so the brakes and not the tyres were the limit.
-`_fit_brakes` was added for that and has not been run on a server yet.
+Run twice on CARLA 0.9.15, Town04_Opt, 2026-12-06; the README has the numbers. Run 1:
+brakes limited to 5.3 m/s^2 (four wheels of 800 Nm on 1696 kg), fixed by `_fit_car`.
+Run 2: 7.4 m/s^2 as asked, but 18-20 m/s^2 once below 6 m/s, because the default tyres
+grip at about 2 g. Grip is now set to the road the setup states. That has not been run yet.
 
 * The other cars follow the scenario with target velocities along the lane.
 * The ego cruises the same way until the stack asks for braking. From then on it
   is only given brake and steering, and CARLA's tyres and suspension stop it.
 * SIL only: a semantic lidar in the ego's grille decides which cars are seen.
   CARLA traces the rays, so a car hidden behind another returns no points.
-  There is no detector: a car with enough points is reported at its position.
-* SIL only: tyre friction is scaled from dry to wet. CARLA's `tire_friction` is
-  not a road coefficient, so check the deceleration printed after the run.
+  There is no detector: a car is reported at its position when the points on it
+  cover a quarter of a car's width, the same rule as on esmini.
+* Tyre grip is set to a dry road locally and to the wet road in SIL. CARLA's
+  `tire_friction` is not a road coefficient: run 2 measured 20 m/s^2 at 3.5 and
+  18 m/s^2 at 3.01. Check the deceleration printed after the run.
 * A collision sensor on the ego decides contact.
 """
 
@@ -23,13 +26,15 @@ import os
 import queue
 
 from fidelity.realism import Realism
-from fidelity.scenarios import LANE_WIDTH_M, Scenario
+from fidelity.scenarios import CAR_WIDTH_M, LANE_WIDTH_M, Scenario
 from fidelity.world import Car, World
 
 ROUTE_M = 260
 EGO_START_M = 12.0
 SETTLE_TICKS = 40
 MIN_POINTS = 5
+VISIBLE_WIDTH_M = CAR_WIDTH_M / 4
+GRIP_PER_FRICTION = 5.9  # m/s^2 of sliding grip per unit of tire_friction, mean of 20/3.5 and 18.2/3.01 in run 2
 MAX_BEND_DEG = 15.0
 DRY_G = 0.93  # middle of 0.90-0.96 g on dry asphalt, same study as the wet value
 FULL_BRAKE_MPS2 = 12.0  # brakes are sized for this, so the tyres decide how hard the car can stop
@@ -51,7 +56,9 @@ class CarlaWorld(World):
         self.client = carla.Client(os.environ.get("CARLA_HOST", "localhost"), int(os.environ.get("CARLA_PORT", "2000")))
         self.client.set_timeout(60.0)
         town = os.environ.get("CARLA_TOWN", "").strip()
-        self.world = self.client.load_world(town) if town else self.client.get_world()
+        self.world = self.client.get_world()
+        if town and town not in self.world.get_map().name:  # loading takes long; a sweep must not repeat it
+            self.world = self.client.load_world(town)
         settings = self.world.get_settings()
         self._before = (settings.synchronous_mode, settings.fixed_delta_seconds)
         settings.synchronous_mode, settings.fixed_delta_seconds = True, dt_s
@@ -77,7 +84,7 @@ class CarlaWorld(World):
         for spec in self.sc.others:
             blueprint = library.find("vehicle.tesla.model3")
             self.others[spec.name] = self._spawn(blueprint, EGO_START_M + spec.ahead_m + 5.0, spec.lateral_m)
-        self._fit_brakes()
+        self._fit_car()
         for _ in range(SETTLE_TICKS):
             self.world.tick()
         # Spawning used an assumed length. Now the real boxes are known, set exact bumper distances.
@@ -110,16 +117,16 @@ class CarlaWorld(World):
         actor.apply_control(self.carla.VehicleControl(manual_gear_shift=True, gear=0))  # neutral: no engine braking while cruising
         return actor
 
-    def _fit_brakes(self) -> None:
-        """Brakes strong enough for the request in both setups; wet tyres only in SIL."""
+    def _fit_car(self) -> None:
+        """Brakes strong enough for the request, tyres with the grip of the stated road."""
+        grip = (self.realism.friction_g or DRY_G) * 9.81
         physics = self.ego.get_physics_control()
         wheels = list(physics.wheels)
         before = [(w.max_brake_torque, w.tire_friction, w.radius) for w in wheels]
         for wheel in wheels:
             radius_m = wheel.radius / 100.0  # CARLA 0.9 gives centimetres
             wheel.max_brake_torque = max(wheel.max_brake_torque, physics.mass * FULL_BRAKE_MPS2 * radius_m / len(wheels))
-            if self.realism.friction_g is not None:
-                wheel.tire_friction *= self.realism.friction_g / DRY_G
+            wheel.tire_friction = grip / GRIP_PER_FRICTION
         physics.wheels = wheels
         self.ego.apply_physics_control(physics)
         self.notes = {"mass_kg": physics.mass, "wheels_before_torque_friction_radius": before,
@@ -140,11 +147,11 @@ class CarlaWorld(World):
             self.collided = True
 
     def _on_lidar(self, scan) -> None:
-        counts: dict[int, int] = {}
-        for point in scan:
-            if point.object_idx:
-                counts[point.object_idx] = counts.get(point.object_idx, 0) + 1
-        self._lidar_frames.put(counts)
+        sideways: dict[int, list[float]] = {}
+        for hit in scan:
+            if hit.object_idx:
+                sideways.setdefault(hit.object_idx, []).append(hit.point.y)
+        self._lidar_frames.put(sideways)
 
     # ---- road geometry ---------------------------------------------------
     def pose(self, s: float, lateral: float):
@@ -246,7 +253,12 @@ class CarlaWorld(World):
     def visible(self, realism: Realism) -> set[str]:
         if not realism.line_of_sight:
             return set(self.others)
-        return {name for name, actor in self.others.items() if sum(frame.get(actor.id, 0) for frame in self._points) >= MIN_POINTS}
+        seen = set()
+        for name, actor in self.others.items():
+            ys = [y for frame in self._points for y in frame.get(actor.id, ())]
+            if len(ys) >= MIN_POINTS and max(ys) - min(ys) >= VISIBLE_WIDTH_M:
+                seen.add(name)
+        return seen
 
     def close(self) -> None:
         for actor in reversed(self._actors):

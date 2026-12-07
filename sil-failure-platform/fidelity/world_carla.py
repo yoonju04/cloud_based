@@ -3,7 +3,8 @@
 Run twice on CARLA 0.9.15, Town04_Opt, 2026-12-06; the README has the numbers. Run 1:
 brakes limited to 5.3 m/s^2 (four wheels of 800 Nm on 1696 kg), fixed by `_fit_car`.
 Run 2: 7.4 m/s^2 as asked, but 18-20 m/s^2 once below 6 m/s, because the default tyres
-grip at about 2 g. Grip is now set to the road the setup states. That has not been run yet.
+grip at about 2 g. `_fit_car` now brakes the car before the scenario and adjusts the tyres
+until the grip is the one the setup states. That has not been run on a server yet.
 
 * The other cars follow the scenario with target velocities along the lane.
 * The ego cruises the same way until the stack asks for braking. From then on it
@@ -13,8 +14,8 @@ grip at about 2 g. Grip is now set to the road the setup states. That has not be
   There is no detector: a car is reported at its position when the points on it
   cover a quarter of a car's width, the same rule as on esmini.
 * Tyre grip is set to a dry road locally and to the wet road in SIL. CARLA's
-  `tire_friction` is not a road coefficient: run 2 measured 20 m/s^2 at 3.5 and
-  18 m/s^2 at 3.01. Check the deceleration printed after the run.
+  `tire_friction` is not a road coefficient, so the grip is measured with a full
+  stop before the scenario and the friction adjusted until it fits.
 * A collision sensor on the ego decides contact.
 """
 
@@ -34,7 +35,9 @@ EGO_START_M = 12.0
 SETTLE_TICKS = 40
 MIN_POINTS = 5
 VISIBLE_WIDTH_M = CAR_WIDTH_M / 4
-GRIP_PER_FRICTION = 5.9  # m/s^2 of sliding grip per unit of tire_friction, mean of 20/3.5 and 18.2/3.01 in run 2
+GRIP_PER_FRICTION = 5.9  # first guess only: 20/3.5 and 18.2/3.01 m/s^2 in run 2
+_ROUTES: dict = {}  # per map, finding one takes seconds
+_FRICTION: dict = {}  # per grip, so a sweep calibrates once
 MAX_BEND_DEG = 15.0
 DRY_G = 0.93  # middle of 0.90-0.96 g on dry asphalt, same study as the wet value
 FULL_BRAKE_MPS2 = 12.0  # brakes are sized for this, so the tyres decide how hard the car can stop
@@ -72,21 +75,23 @@ class CarlaWorld(World):
     # ---- setup -----------------------------------------------------------
     def _build(self) -> None:
         carla_map = self.world.get_map()
-        self.route = find_route(carla_map)
+        if carla_map.name not in _ROUTES:
+            _ROUTES[carla_map.name] = find_route(carla_map)
+        self.route = _ROUTES[carla_map.name]
+        self.xy = [(w.transform.location.x, w.transform.location.y) for w in self.route]
         self.stations = [0.0]
-        for a, b in zip(self.route, self.route[1:]):
-            p, q = a.transform.location, b.transform.location
-            self.stations.append(self.stations[-1] + math.hypot(q.x - p.x, q.y - p.y))
+        for (ax, ay), (bx, by) in zip(self.xy, self.xy[1:]):
+            self.stations.append(self.stations[-1] + math.hypot(bx - ax, by - ay))
         self.lane_scale = float(self.route[0].lane_width) / LANE_WIDTH_M
         library = self.world.get_blueprint_library()
         self.ego = self._spawn(library.find("vehicle.lincoln.mkz_2017"), EGO_START_M, 0.0)
+        self._settle()
+        self._fit_car()  # needs an empty road, so before the other cars
         self.others = {}
         for spec in self.sc.others:
             blueprint = library.find("vehicle.tesla.model3")
             self.others[spec.name] = self._spawn(blueprint, EGO_START_M + spec.ahead_m + 5.0, spec.lateral_m)
-        self._fit_car()
-        for _ in range(SETTLE_TICKS):
-            self.world.tick()
+        self._settle()
         # Spawning used an assumed length. Now the real boxes are known, set exact bumper distances.
         ego_s, _ = self.locate(self.ego)
         for spec in self.sc.others:
@@ -110,27 +115,85 @@ class CarlaWorld(World):
     def _spawn(self, blueprint, s: float, lateral: float):
         pose = self.pose(s, lateral)
         pose.location.z += 0.5
-        actor = self.world.try_spawn_actor(blueprint, pose)
+        actor = None
+        for _ in range(20):  # a car destroyed by the previous run may need a few ticks to disappear
+            actor = self.world.try_spawn_actor(blueprint, pose)
+            if actor is not None:
+                break
+            self.world.tick()
         if actor is None:
             raise RuntimeError("a car could not be spawned: the spot is taken. Reload the map (CARLA_TOWN=Town04) and run again.")
         self._actors.append(actor)
         actor.apply_control(self.carla.VehicleControl(manual_gear_shift=True, gear=0))  # neutral: no engine braking while cruising
         return actor
 
+    def _settle(self) -> None:
+        for _ in range(SETTLE_TICKS):
+            self.world.tick()
+
     def _fit_car(self) -> None:
         """Brakes strong enough for the request, tyres with the grip of the stated road."""
-        grip = (self.realism.friction_g or DRY_G) * 9.81
+        physics = self.ego.get_physics_control()
+        before = [(w.max_brake_torque, w.tire_friction, w.radius) for w in physics.wheels]
+        goal = (self.realism.friction_g or DRY_G) * 9.81
+        tests: list[tuple[float, float, float]] = []
+        friction = _FRICTION.get(goal, goal / GRIP_PER_FRICTION)
+        for _ in range(1 if goal in _FRICTION else 8):
+            self._set_tyres(friction)
+            fast, slow = self._full_stop()
+            tests.append((round(friction, 4), round(fast, 2), round(slow, 2)))
+            if abs(slow - goal) < 0.04 * goal:
+                break
+            if len(tests) > 1 and abs(tests[-1][2] - tests[-2][2]) > 0.05:
+                (f0, _, g0), (f1, _, g1) = tests[-2], tests[-1]
+                friction = f1 + (goal - g1) * (f1 - f0) / (g1 - g0)
+            else:
+                friction *= goal / max(slow, 0.1)
+            friction = min(6.0, max(0.02, friction))
+        best = min(tests, key=lambda k: abs(k[2] - goal))
+        self._set_tyres(best[0])
+        _FRICTION[goal] = best[0]
+        self.notes = {"mass_kg": physics.mass, "wheels_before_torque_friction_radius": before, "grip_goal": round(goal, 2),
+                      "grip_tests_friction_fast_slow": tests, "tire_friction": best[0]}
+        if abs(best[2] - goal) > 0.1 * goal or best[1] < 7.0:
+            print(f"  WARNING tyres: wanted {goal:.1f} m/s^2, got {best[2]:.1f} below 6 m/s and {best[1]:.1f} above. Tests: {tests}", flush=True)
+
+    def _set_tyres(self, friction: float) -> None:
         physics = self.ego.get_physics_control()
         wheels = list(physics.wheels)
-        before = [(w.max_brake_torque, w.tire_friction, w.radius) for w in wheels]
         for wheel in wheels:
             radius_m = wheel.radius / 100.0  # CARLA 0.9 gives centimetres
             wheel.max_brake_torque = max(wheel.max_brake_torque, physics.mass * FULL_BRAKE_MPS2 * radius_m / len(wheels))
-            wheel.tire_friction = grip / GRIP_PER_FRICTION
+            wheel.tire_friction = friction
         physics.wheels = wheels
         self.ego.apply_physics_control(physics)
-        self.notes = {"mass_kg": physics.mass, "wheels_before_torque_friction_radius": before,
-                      "brake_torque": wheels[0].max_brake_torque, "tire_friction": wheels[0].tire_friction}
+        self.world.tick()
+
+    def _full_stop(self) -> tuple[float, float]:
+        """Mean deceleration above and below 6 m/s with the pedal down, then back to the start."""
+        for _ in range(8):
+            self._drive(self.ego, 0.0, self.sc.ego_speed_mps)
+            self.world.tick()
+        speeds = [speed_of(self.ego)]
+        while speeds[-1] > 0.5 and len(speeds) < 400:
+            self.ego.apply_control(self.carla.VehicleControl(brake=1.0, manual_gear_shift=True, gear=0))
+            self.world.tick()
+            speeds.append(speed_of(self.ego))
+
+        def mean(high: float, low: float) -> float:
+            part = [v for v in speeds if low <= v <= high]
+            return (part[0] - part[-1]) / ((len(part) - 1) * self.dt) if len(part) > 1 else 99.0
+
+        result = mean(15.0, 6.5), mean(5.5, 1.0)
+        self.ego.apply_control(self.carla.VehicleControl(manual_gear_shift=True, gear=0))
+        self.ego.set_target_velocity(self.carla.Vector3D())
+        self.ego.set_target_angular_velocity(self.carla.Vector3D())
+        start = self.pose(EGO_START_M, 0.0)
+        start.location.z = self.ego.get_transform().location.z + 0.05
+        self.ego.set_transform(start)
+        for _ in range(10):
+            self.world.tick()
+        return result
 
     def _add_lidar(self, library) -> None:
         blueprint = library.find("sensor.lidar.ray_cast_semantic")
@@ -175,12 +238,12 @@ class CarlaWorld(World):
         px, py = tf.location.x + off * math.cos(h), tf.location.y + off * math.sin(h)
         best = None
         for i in range(len(self.route) - 1):
-            a, b = self.route[i].transform.location, self.route[i + 1].transform.location
-            dx, dy = b.x - a.x, b.y - a.y
+            (ax, ay), (bx, by) = self.xy[i], self.xy[i + 1]
+            dx, dy = bx - ax, by - ay
             length2 = dx * dx + dy * dy
-            u = ((px - a.x) * dx + (py - a.y) * dy) / length2
+            u = ((px - ax) * dx + (py - ay) * dy) / length2
             u = min(1.0, max(0.0, u))
-            ex, ey = px - (a.x + u * dx), py - (a.y + u * dy)
+            ex, ey = px - (ax + u * dx), py - (ay + u * dy)
             if best is None or ex * ex + ey * ey < best[0]:
                 length = math.sqrt(length2)
                 best = (ex * ex + ey * ey, self.stations[i] + u * length, (dy * ex - dx * ey) / length)
@@ -261,6 +324,7 @@ class CarlaWorld(World):
         return seen
 
     def close(self) -> None:
+        had_actors = bool(self._actors)
         for actor in reversed(self._actors):
             try:
                 if hasattr(actor, "stop"):
@@ -269,6 +333,8 @@ class CarlaWorld(World):
             except RuntimeError:
                 pass
         self._actors = []
+        if had_actors:
+            self.world.tick()  # in synchronous mode actors only disappear on a tick
         settings = self.world.get_settings()
         settings.synchronous_mode, settings.fixed_delta_seconds = self._before
         self.world.apply_settings(settings)
@@ -284,19 +350,24 @@ def wrap(degrees: float) -> float:
 
 
 def find_route(carla_map) -> list:
-    """ROUTE_M of nearly straight road, no junctions, a same-direction lane on the left, one waypoint per metre.
+    """The straightest ROUTE_M without junctions and with a same-direction left lane, one waypoint per metre.
 
     Straight matters: around a bend the ego can see past the car ahead.
     """
+    best, best_bend = None, MAX_BEND_DEG
     for spawn in carla_map.get_spawn_points():
         waypoint, route = carla_map.get_waypoint(spawn.location), []
-        while waypoint is not None and not waypoint.is_junction and len(route) < ROUTE_M:
+        yaw, bend = waypoint.transform.rotation.yaw, 0.0
+        while waypoint is not None and not waypoint.is_junction and len(route) < ROUTE_M and bend < best_bend:
             left = waypoint.get_left_lane()
             if left is None or str(left.lane_type) != "Driving" or left.lane_id * waypoint.lane_id <= 0:
                 break
             route.append(waypoint)
+            bend = max(bend, abs(wrap(waypoint.transform.rotation.yaw - yaw)))
             following = waypoint.next(1.0)
             waypoint = following[0] if following else None
-        if len(route) == ROUTE_M and all(abs(wrap(w.transform.rotation.yaw - route[0].transform.rotation.yaw)) < MAX_BEND_DEG for w in route):
-            return route
-    raise RuntimeError(f"{carla_map.name} has no nearly straight {ROUTE_M} m stretch with a left lane. Set CARLA_TOWN=Town04 and run again.")
+        if len(route) == ROUTE_M and bend < best_bend:
+            best, best_bend = route, bend
+    if best is None:
+        raise RuntimeError(f"{carla_map.name} has no nearly straight {ROUTE_M} m stretch with a left lane. Set CARLA_TOWN=Town04 and run again.")
+    return best

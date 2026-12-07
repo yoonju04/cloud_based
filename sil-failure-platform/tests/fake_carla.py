@@ -10,6 +10,11 @@ from fidelity.world import Car, in_sight
 R = 1500.0
 
 
+def GRIP(friction):
+    """Sliding grip. Tests replace this: nobody knows the real curve."""
+    return 5.9 * friction
+
+
 class Vec:
     def __init__(self, x=0.0, y=0.0, z=0.0):
         self.x, self.y, self.z = x, y, z
@@ -56,7 +61,7 @@ class Actor:
     def __init__(self, world, kind, tf, parent=None):
         Actor.count += 1
         self.id, self.world, self.kind, self.tf, self.parent = Actor.count, world, kind, tf, parent
-        self.v, self.w, self.control, self.alive = Vec(), 0.0, VehicleControl(), True
+        self.v, self.w, self.control, self.alive, self.present = Vec(), 0.0, VehicleControl(), True, True
         self.bounding_box = NS(extent=Vec(2.25, 0.9, 0.75), location=Vec(0.0, 0.0, 0.75))
         self.physics = NS(mass=1800.0, wheels=[NS(tire_friction=3.5, max_brake_torque=800.0, radius=35.5) for _ in range(4)])
         self.callback = None
@@ -96,7 +101,7 @@ class Actor:
             speed = math.hypot(self.v.x, self.v.y)
             torque = sum(w.max_brake_torque for w in self.physics.wheels)
             wanted = torque * self.control.brake / (self.physics.mass * 0.355)
-            grip = 5.9 * self.physics.wheels[0].tire_friction
+            grip = GRIP(self.physics.wheels[0].tire_friction)
             if 0 < speed < 6.0 and self.control.brake > 0:
                 wanted = grip  # wheels lock at low speed, as in the second real run
             speed = max(0.0, speed - min(wanted, grip) * dt)
@@ -136,7 +141,9 @@ class World:
         return self.spectator
 
     def try_spawn_actor(self, bp, tf):
-        return self.spawn_actor(bp, tf)
+        # Like the server: a destroyed car still blocks its spot until the next tick.
+        blocked = any(a.kind.startswith("vehicle") and a.present and math.hypot(a.tf.location.x - tf.location.x, a.tf.location.y - tf.location.y) < 4 for a in self.actors)
+        return None if blocked else self.spawn_actor(bp, tf)
 
     def spawn_actor(self, bp, tf, attach_to=None):
         actor = (Sensor if bp.id.startswith("sensor") else Actor)(self, bp.id, tf, attach_to)
@@ -145,6 +152,8 @@ class World:
 
     def tick(self):
         self.ticks += 1
+        for a in self.actors:
+            a.present = a.alive
         cars = [a for a in self.actors if a.alive and a.kind.startswith("vehicle")]
         for car in cars:
             car.move(self.settings.fixed_delta_seconds)
@@ -172,7 +181,7 @@ class Client:
     shared = None
 
     def __init__(self, host, port):
-        Client.shared = World()
+        Client.shared = Client.shared or World()  # one server, many runs
 
     def set_timeout(self, s):
         pass

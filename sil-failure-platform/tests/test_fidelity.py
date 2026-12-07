@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 import fake_carla
 
+from fidelity import cli, world_carla
 from fidelity.cli import strongest_braking
 from fidelity.openscenario import FOLDER, render
 from fidelity.realism import LOCAL, SIL, SINGLE, BrakeActuator
@@ -91,6 +92,37 @@ def test_carla_adapter_logic_against_a_fake_server(key, realism):
     # The fake car leaves the factory able to stop at 5 m/s^2, like the first real run.
     # Its tyres would stop at 20 m/s^2 when slow; no setup may exceed the road it states.
     road = (realism.friction_g or 0.93) * 9.81
-    assert 7.0 < strongest_braking(result) < road + 0.2
+    assert 7.0 < strongest_braking(result) < road * 1.06
     assert all(abs(t["cars"][o.name]["lateral"] - o.lateral_at(t["t"])) < 0.4 for t in result.ticks for o in sc.others)
     assert not any(a.alive for a in server.actors) and server.settings.synchronous_mode is False
+
+
+@pytest.mark.parametrize("curve", [lambda f: 5.9 * f, lambda f: 7.1 + 3.7 * f, lambda f: 3.0 * f, lambda f: 11.0 * f ** 0.5], ids=["linear", "offset", "weak", "root"])
+def test_tyres_are_fitted_whatever_the_friction_curve(curve, monkeypatch):
+    """Two CARLA points do not give the curve, so the grip is measured. `offset` passes through both points."""
+    monkeypatch.setattr(fake_carla, "GRIP", curve)
+    monkeypatch.setattr(world_carla, "_FRICTION", {})
+    for realism, road in ((SIL, 0.8), (LOCAL, 0.93)):
+        result = run(build("cut_in"), realism, "carla", world=CarlaWorld(build("cut_in"), DT_S, realism, carla=fake_carla))
+        assert result.notes["grip_tests_friction_fast_slow"][-1][2] == pytest.approx(road * 9.81, rel=0.05)
+        assert strongest_braking(result) < road * 9.81 * 1.06
+        assert result.verdict == ("FAIL" if realism is SIL else "PASS")
+
+
+def test_sweep_on_one_server_survives_a_crash(tmp_path, monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "carla", fake_carla)
+    monkeypatch.setattr(cli, "OUT", tmp_path)
+    real, calls = cli.run, []
+
+    def flaky(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("time-out of 60000ms")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "run", flaky)
+    assert cli.main(["sweep", "cut_in", "--backend", "carla", "--seeds", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "crashed: time-out" in out and "12.0" in out.split("부딪힌 값:")[1]
+    assert len(list((tmp_path / "sweep_cut_in_carla").glob("*.json"))) == 8 * 3 - 1
+    assert not any(a.alive for a in fake_carla.Client.shared.actors)

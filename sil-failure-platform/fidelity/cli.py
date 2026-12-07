@@ -76,18 +76,29 @@ def sweep(key: str, backend: str, seeds: int) -> int:
     folder = OUT / f"sweep_{key}_{backend}"
     folder.mkdir(parents=True, exist_ok=True)
 
-    def one(value: float, level: str, seed: int) -> Result:
-        result = run(build(key, value), LEVELS[level], backend, seed=seed)
+    def one(value: float, level: str, seed: int) -> Result | None:
+        try:
+            result = run(build(key, value), LEVELS[level], backend, seed=seed)
+        except Exception:  # one bad run must not lose the rest of the sweep
+            (folder / f"{value}_{level}_{seed}.crash.txt").write_text(traceback.format_exc(), encoding="utf-8")
+            print(f"{value:>5} | {level} seed {seed} crashed: {sys.exc_info()[1]}", flush=True)
+            return None
         (folder / f"{value}_{level}_{seed}.json").write_text(json.dumps(result.to_dict()), encoding="utf-8")
         return result
 
+    split: list[float] = []
     for value in sc.sweep_values:
         local = one(value, "local", 0)
-        sil = [one(value, "sil", s) for s in range(seeds)]
+        sil = [r for r in (one(value, "sil", s) for s in range(seeds)) if r is not None]
+        if local is None or not sil:
+            continue
+        hits = sum(r.verdict == "FAIL" for r in sil)
+        if local.verdict == "PASS" and not local.phantom_brake and hits > 0:
+            split.append(value)
         shown = "충돌" if local.verdict == "FAIL" else f"PASS {local.min_gap_m:.1f} m"
         strongest = max(strongest_braking(r) for r in (local, *sil))
-        print(f"{value:>5} | {shown} | {sum(r.verdict == 'FAIL' for r in sil)}/{seeds} | {sum(r.phantom_brake for r in sil)}/{seeds} | {strongest:.1f}", flush=True)
-    print(f"saved in {folder}")
+        print(f"{value:>5} | {shown} | {hits}/{len(sil)} | {sum(r.phantom_brake for r in sil)}/{len(sil)} | {strongest:.1f}", flush=True)
+    print(f"로컬은 통과하고 SIL은 부딪힌 값: {split or '없음'}\nsaved in {folder}")
     return 0
 
 

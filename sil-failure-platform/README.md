@@ -4,6 +4,8 @@
 
 This tree is a separate project from the repository-root handoff demo. Install and run it from `sil-failure-platform/`.
 
+> 시뮬레이션 수준 차이로 로컬 PASS, SIL FAIL이 나는 시나리오 두 개는 [`fidelity/`](fidelity/README.md)에 있다.
+
 ## 무엇을 보여주는가
 
 한 차선, 직진. 에고와 선행차 모두 16.67 m/s (60 km/h), 초기 간격 32 m. t=2.0 s에 선행차가 -6.5 m/s²로 정지할 때까지 감속한다. 판단은 상대속도가 음수일 때 `TTC = distance / (-relative_velocity)`와 제동거리 백업으로 비상제동을 걸고, 목표 가속도는 -7.5 m/s²다. 제어는 그 가속도를 추종하는 종방향 PID다.

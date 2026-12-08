@@ -4,6 +4,8 @@
     python -m fidelity.cli run cut_in sil --play                  one run in the esmini window
     python -m fidelity.cli run hidden_stopped_car sil --backend carla
     python -m fidelity.cli sweep cut_in                           where do local and SIL disagree?
+    python -m fidelity.cli reproduce cut_in --play                reproduce the recorded CARLA collision on esmini
+    python -m fidelity.cli reproduce path/to/record.json
 """
 
 from __future__ import annotations
@@ -14,11 +16,14 @@ import sys
 import traceback
 from pathlib import Path
 
+from fidelity import agent
 from fidelity.realism import LOCAL, SIL, SINGLE
+from fidelity.reproduce import CONDITIONS, Lab, load
 from fidelity.run import Result, run
 from fidelity.scenarios import BUILDERS, DT_S, build
 
 OUT = Path(__file__).resolve().parents[1] / "artifacts" / "fidelity"
+RECORDS = Path(__file__).parent / "records"
 LEVELS = {"local": LOCAL, "sil": SIL}
 
 
@@ -102,6 +107,32 @@ def sweep(key: str, backend: str, seeds: int) -> int:
     return 0
 
 
+def reproduce(source: str, backend: str, *, play: bool, llm: bool) -> int:
+    path = RECORDS / f"{source}_carla_sil.json" if source in BUILDERS else Path(source)
+    try:
+        lab = Lab(load(path), backend)
+    except (OSError, ValueError) as exc:
+        print(exc)
+        return 2
+    print(f"[{lab.scene.title}] {path.name}", flush=True)
+    if play:
+        print("창 1: 이상적인 로컬", flush=True)
+        lab.run((), viewer=True)
+        print("창 2: SIL 기록에서 측정한 조건", flush=True)
+        lab.run(CONDITIONS, viewer=True)
+
+    def on_step(name: str, args: dict, result: dict) -> None:
+        print(f"  에이전트 실행: {name} {args.get('condition', '')}".rstrip(), flush=True)
+
+    found = agent.work(lab, key=None if llm else "", on_step=on_step)
+    print("\n" + agent.report(found))
+    OUT.mkdir(parents=True, exist_ok=True)
+    out = OUT / f"reproduced_{path.stem}.json"
+    out.write_text(json.dumps(found, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"\nsaved {out}")
+    return 0 if found["reproduction"]["reproduced"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -117,12 +148,20 @@ def main(argv: list[str] | None = None) -> int:
     many.add_argument("scenario", choices=sorted(BUILDERS))
     many.add_argument("--seeds", type=int, default=None, help="noise seeds per value (esmini 20, carla 3)")
     sub.add_parser("demo")
+    again = sub.add_parser("reproduce")
+    again.add_argument("record", help="a SIL run record (.json), or a scenario name for the CARLA record in fidelity/records")
+    again.add_argument("--play", action="store_true", help="show the local run and the reproduction in the esmini window first")
+    again.add_argument("--no-llm", action="store_true", help="numbers only, no language model")
     for command in sub.choices.values():
         command.add_argument("--backend", choices=("esmini", "carla", "python"), default="esmini")
     args = parser.parse_args(argv)
     if args.command == "run":
         run_and_save(args.scenario, args.level, args.backend, seed=args.seed, play=args.play)
         return 0
+    if args.command == "reproduce":
+        if args.backend == "carla" or (args.play and args.backend != "esmini"):
+            parser.error("reproduce runs on esmini (or python, without --play)")
+        return reproduce(args.record, args.backend, play=args.play, llm=not args.no_llm)
     return sweep(args.scenario, args.backend, args.seeds or (3 if args.backend == "carla" else 20)) if args.command == "sweep" else demo(args.backend)
 
 

@@ -63,6 +63,14 @@ def markdown(view: dict) -> str:
         "## 실행 결과", "", "| 실행 | 결과 | 제동 요청 |", "|---|---|---|",
         *(f"| {name}, {side['simulator']} | {ending(side)} | {side['brake_request_s']}초 |" for name, side in (("로컬", result["local"]), ("SIL", result["sil"]))),
     ]
+    if view["investigation"]:
+        lines += ["", "## 테스트팀 조사 에이전트가 넘긴 것", "", view["investigation"]["summary"]]
+        suspicions = view["investigation"]["suspicions"]
+        if suspicions:
+            lines += ["", "| 의심한 순서 | 추측 | 확인할 실험 | 실험 결과 |", "|---|---|---|---|"]
+            for i, s in enumerate(suspicions, start=1):
+                lines.append(f"| {i} | {s['claim']} | {EXPERIMENTS[s['experiment']][1]} | **{STATUS[experiments[s['experiment']]['status']]}** |")
+            lines += ["", "> 추측은 실험 전에 쓴 것이고 결론에 쓰지 않았다. 추측에 없는 실험도 모두 실행했다."]
     if experiments:
         lines += ["", "## 실험", "", "| 확인한 문장 | 영역 | 판정 | 근거 |", "|---|---|---|---|"]
         for name in EXPERIMENTS:
@@ -72,7 +80,7 @@ def markdown(view: dict) -> str:
         if not reproduced(experiments["reproduce"]["evidence"] or {}):
             lines += ["", "> 같은 충돌을 만들지 못했으므로 조건을 뺀 실험은 근거로 쓰지 않았다."]
     meta = agent["meta"]
-    lines += ["", f"## 진단 에이전트의 설명 ({meta.get('model', '-')})", ""]
+    lines += ["", f"## 개발팀 재현 에이전트의 설명 ({meta.get('model', '-')})", ""]
     if agent["primary_layer"] == "failed":
         lines.append(f"에이전트가 답을 내지 못했다: {agent['summary']}. 위의 실험 결론은 에이전트 없이 나온 것이다.")
     else:

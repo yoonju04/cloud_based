@@ -76,13 +76,77 @@ def test_a_bad_answer_is_sent_back_with_the_reason_and_the_next_one_counts(edit,
     assert [row["decision"] for row in run.audit.rows].count("reject") == 1
 
 
+class Investigating(MockProvider):
+    """The mock, with the first handoff of the sender changed. Keeps what the receiver is given."""
+
+    def __init__(self, edit, times=1):
+        super().__init__()
+        self.edit, self.times, self.given, self.heard = edit, times, None, []
+
+    def complete(self, messages, tools, *, timeout_s):
+        self.heard.append(messages[-1].get("content") or "")
+        if "role: receiver" in messages[0]["content"]:
+            self.given = json.loads(messages[2]["content"])["payload"]
+        result = super().complete(messages, tools, timeout_s=timeout_s)
+        if result.content and '"kind": "handoff"' in result.content and self.times:
+            self.times -= 1
+            envelope = json.loads(result.content)
+            self.edit(envelope["payload"])
+            return LLMResult(content=json.dumps(envelope))
+        return result
+
+
+def _leave_out(tool):
+    def edit(payload):
+        payload["evidence_ids"] = [e for e in payload["evidence_ids"] if tool not in e]
+        for suspicion in payload["suspicions"]:
+            suspicion["evidence_ids"] = [e for e in payload["evidence_ids"] if "read_results" in e]
+        payload["summary"] = "로컬은 통과하고 SIL은 충돌했다."
+        for suspicion in payload["suspicions"]:
+            suspicion["claim"] = "브레이크가 늦었을 수 있다."
+    return edit
+
+
+@pytest.mark.parametrize("edit, why", [
+    (_leave_out("read_results"), "read_results"),
+    (lambda p: p.update(suspicions=[]), "at least one"),
+    (lambda p: p.update(suspicions=p["suspicions"] * 2), "at most once"),
+    (lambda p: p["suspicions"][0].update(experiment="reproduce"), "experiment"),
+    (lambda p: p["suspicions"][0].update(claim="87.31초 늦었다."), "87.31"),
+])
+def test_a_bad_handoff_goes_back_to_the_investigation_agent(edit, why):
+    provider = Investigating(edit)
+    run = run_agents(load_capsule_dir(CUT_IN), provider)
+    assert run.usage["rejections"] == 1
+    assert any(text.startswith("Rejected:") and why in text for text in provider.heard)
+
+
+def test_the_developers_side_gets_only_the_evidence_that_was_handed_over():
+    provider = Investigating(_leave_out("align_timeseries"))
+    run = run_agents(load_capsule_dir(CUT_IN), provider)
+    assert run.usage["rejections"] == 0
+    assert {e["tool"] for e in provider.given["evidence"]} == {"diff_manifest", "read_results", "braking_metrics", "slice_pre_contact"}
+    assert provider.given["status"] == "unverified"
+
+
+def test_a_wrong_suspicion_changes_neither_the_experiments_nor_the_conclusion():
+    capsule = load_capsule_dir(CUT_IN)
+    experiments = Experiments(capsule)
+    run = run_agents(capsule, Investigating(lambda p: p["suspicions"][0].update(experiment="remove_sight")), experiments=experiments)
+    assert run.investigation["suspicions"][0]["experiment"] == "remove_sight"
+    assert {"reproduce", "remove_sight", "remove_sensor", "replay_software", "remove_brake"} == set(experiments.found)
+    found = experiments.finish()
+    assert found["remove_sight"]["status"] == "rejected"
+    assert conclude(capsule.result, found).primary_layer == "control"
+
+
 def test_an_agent_that_never_corrects_itself_is_stopped():
     with pytest.raises(AgentLimitError, match="87.31") as stopped:
         run_agents(load_capsule_dir(CUT_IN), Edited(_number, times=99), limits=Limits(max_rejections=2))
     assert stopped.value.usage["rejections"] == 3
 
 
-def test_the_receiver_gets_experiments_only_after_the_records_and_only_for_a_sil_only_failure():
+def test_the_receiver_gets_experiments_only_for_a_sil_only_failure_and_never_the_recordings():
     offered = []
 
     class Watching(MockProvider):
@@ -92,7 +156,7 @@ def test_the_receiver_gets_experiments_only_after_the_records_and_only_for_a_sil
 
     run_agents(load_capsule_dir(CUT_IN), Watching())
     receiver = [tools for actor, tools in offered if actor == "receiver"]
-    assert receiver[0] == set() and receiver[-1] == {"run_experiment"}
+    assert offered[0][0] == "sender" and all(tools == {"run_experiment"} for tools in receiver)
     assert all("run_experiment" not in tools for actor, tools in offered if actor == "sender")
     offered.clear()
     run_agents(load_capsule_dir(BOTH_COLLIDE), Watching())
@@ -188,7 +252,10 @@ def test_the_case_survives_a_model_that_fails(tmp_path):
     assert view["diagnoses"]["agent"]["primary_layer"] == "failed"
     assert view["diagnoses"]["agent"]["meta"]["rejections"] == 5
     assert view["diagnoses"]["rules"]["primary_layer"] == view["diagnoses"]["experiments"]["primary_layer"] == "control"
-    assert "에이전트가 답을 내지 못했다" in client.get(f"/v1/capsules/{key}/handoff").text
+    page = client.get(f"/v1/capsules/{key}/handoff").text
+    assert "에이전트가 답을 내지 못했다" in page and "테스트팀 조사 에이전트가 넘긴 것" in page  # the sender had finished
+    assert view["investigation"]["suspicions"][0]["experiment"] == "remove_brake"
+    assert json.loads(services.objects.get_bytes(f"demo/{key}/investigation.json"))["evidence"]
 
 
 def _lone_record(tmp_path):

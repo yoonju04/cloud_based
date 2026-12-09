@@ -14,6 +14,7 @@ in for a Lambda subscribed to SQS, runs `investigate`.
 
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 
 from sqlalchemy.exc import IntegrityError
@@ -115,14 +116,18 @@ def investigate(services: Services, event: dict) -> dict:
         experiments = Experiments(capsule)
         try:
             run = run_agents(capsule, services.provider, services.audit, experiments=experiments)
-            agent, task_id, usage, stopped = run.diagnosis, run.task_id, run.usage, None
+            agent, investigation, task_id, usage, stopped = run.diagnosis, run.investigation, run.task_id, run.usage, None
         except AgentLimitError as exc:
-            agent, task_id, usage, stopped = None, None, exc.usage, str(exc)
+            agent, investigation, task_id, usage, stopped = None, exc.investigation, None, exc.usage, str(exc)
         _step(services, key, tenant, "AgentDiagnosis", f"failed: {stopped}" if agent is None else agent.primary_layer)
         found = experiments.finish()
         conclusion = conclude(capsule.result, found)
         _step(services, key, tenant, "RunExperiments", f"{conclusion.primary_layer}, {experiments.simulations} simulations")
         _save(session, row, "rules", rules)
+        if investigation:
+            # Not one of the diagnoses: these are guesses, and nothing is concluded from them.
+            usage["investigation"] = {k: v for k, v in investigation.items() if k != "evidence"}
+            services.objects.put_bytes(object_key(tenant, key, "investigation.json"), json.dumps(investigation, ensure_ascii=False).encode(), "application/json")
         _save(session, row, "agent", agent, task_id=task_id, meta=usage, stopped=stopped)
         _save(session, row, "experiments", conclusion, meta={"simulations": experiments.simulations, "simulator": experiments.backend})
         for name, item in found.items():
@@ -389,6 +394,7 @@ def _view(session, row: CapsuleRecord) -> dict:
         "seed": row.seed,
         "backend": row.backend,
         "result": row.result,
+        "investigation": body.get("agent", {}).get("meta", {}).get("investigation"),
         "diagnoses": body,
         "experiments": {
             item.name: {"claim": EXPERIMENTS[item.name][1], "status": item.status, "evidence": item.evidence, "decided_by": item.decided_by}

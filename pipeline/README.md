@@ -15,7 +15,7 @@ The traces are real local-vs-SIL runs of `sil-failure-platform/fidelity` on the 
 | Evidence tools | `handoff/evidence.py` | Lambda / ECS Fargate tools (MCAP slice, alignment, manifest diff, replay) |
 | Policy broker | `handoff/policy.py` | Deterministic policy broker |
 | Reproduction and experiments | `handoff/reproduction.py` | ECS Fargate (esmini or the Python world) |
-| Sender and receiver | `handoff/harness.py` | Bedrock AgentCore, A2A between the two agents, MCP tool definitions |
+| Investigation agent (sender) and reproduction agent (receiver) | `handoff/harness.py` | Bedrock AgentCore, A2A between the two agents, MCP tool definitions |
 | LLM | `handoff/llm.py` | Bedrock Converse (AgentCore). OpenAI-compatible is the other adapter |
 | Object store | `S3ObjectStore` (MinIO) | S3 (logs, MCAP, Parquet, baseline) |
 | Metadata, hypotheses, audit, RLS | `handoff/db.py` (Postgres) | RDS Postgres with row-level security |
@@ -157,32 +157,36 @@ Three diagnoses are stored: `rules`, `agent`, and `experiments`. The last one is
 
 `handoff/harness.py` is a small tool-calling loop, not a framework.
 
-1. The **receiver** (diagnosis orchestrator) sends an A2A envelope: `task_id`, `capsule_key`, `kind: evidence_request`.
-2. The **sender** (evidence extraction) calls the evidence tools and replies with `kind: evidence_response`. The harness attaches the tool results itself, so the model cannot change a number on the way.
-3. For a SIL-only failure the receiver now gets `run_experiment`. It sees numbers, not the verdict of the code.
-4. The receiver replies with `kind: hypothesis`: layer, claim, cited evidence ids, confidence.
+1. The **investigation agent** (`sender`, test team) reads the recorded runs with the evidence tools. It replies with `kind: handoff`: what happened, which evidence the developer needs, and `suspicions`. Each suspicion names the experiment that would check it.
+2. The harness attaches the chosen tool results itself, so the model cannot change a number on the way, and marks the handoff `unverified`.
+3. The **reproduction agent** (`receiver`, development team) gets only that handoff. It has no tool for the recordings. For a SIL-only failure it gets `run_experiment` and has to run all five, suspected or not. It sees numbers, not the verdict of the code.
+4. It replies with `kind: hypothesis`: layer, claim, cited evidence ids, confidence.
+
+The suspicions are not used for any verdict. They are stored as `investigation.json` beside the telemetry, and without the evidence in the `agent` diagnosis (`meta.investigation`), so a reader can compare them with the experiments. There is one development team. Perception, planning, and control are parts of the software to look at, not teams to route to.
 
 Each call is decided by the policy broker, which gives each agent only its own tools, and is written to the audit log, including denials and errors.
 
-An answer is sent back with the reason when it is not a valid envelope, when an experiment is missing, when it cites an evidence id that does not exist or no experiment of its layer, when it contains a number that is not in the tool results, or when `shared` contradicts the recorded verdicts. The meaning of the sentences is not checked. 429, 5xx, and network errors are tried three times.
+An answer is sent back with the reason when it is not a valid envelope, when a handoff leaves out the results of the runs or has no suspicion for a SIL-only failure, when an experiment is missing, when it cites an evidence id that does not exist or no experiment of its layer, when it contains a number that is not in the tool results, or when `shared` contradicts the recorded verdicts. The meaning of the sentences is not checked. 429, 5xx, and network errors are tried three times.
 
-Limits, overridable in code: 20 model turns, 30 tool calls, 180 s, 4 replies sent back, 80 simulations. When one is reached the agent is stored as `failed` with the reason, and the rules and experiments stay.
+Limits, overridable in code: 20 model turns, 30 tool calls, 180 s, 4 replies sent back, 80 simulations. When one is reached the agent is stored as `failed` with the reason, and the rules, the experiments, and a finished handoff stay.
 
-The mock provider is a script. It requests the five tools, then one `read_results` for `cap_other`, which the broker denies, runs the experiments, and scores **only the tool JSON** with the rules. It does not open the capsule itself. A test patches a tool result and checks that the hypothesis changes, so a canned label cannot pass.
+The mock provider is a script. It requests the five tools, then one `read_results` for `cap_other`, which the broker denies, hands everything over, runs the experiments, and scores **only the tool JSON** with the rules. It does not open the capsule itself. A test patches a tool result and checks that the hypothesis changes, so a canned label cannot pass.
 
 Tool definitions are MCP-style (`name`, `description`, `inputSchema`) in `TOOL_SCHEMAS`.
 
 ### Scores of real models
 
-2026-12-08, prompt `ec17ea47`, OpenAI, 7 fixtures in the Python world, 3 runs each (21 runs per model):
+2026-12-08, prompt `ddfe36e9`, OpenAI.
 
-| Model | Same as the label | Same as the experiments | Capsules with the same answer 3 times | No answer | Sent back | Tokens |
-| --- | --- | --- | --- | --- | --- | --- |
-| gpt-4.1-mini | 17/21 | 20/21 | 6/7 | 0 | 14 | 252,882 |
-| gpt-5.4-mini | 18/21 | 19/21 | 5/7 | 0 | 5 | 241,127 |
-| gpt-5.4 | 18/21 | 21/21 | 7/7 | 0 | 1 | 210,785 |
+| Model | 7 fixtures x 3, same as the label | 7 fixtures x 3, same as the experiments | 18 other CARLA captures x 1, same as the experiments | No answer |
+| --- | --- | --- | --- | --- |
+| gpt-4.1-mini | 13/21 | 16/21 | 10/18 | 4/39 |
+| gpt-5.4-mini | 20/21 | 17/21 | 13/18 | 0/39 |
+| gpt-5.4 | 18/21 | 21/21 | 18/18 | 0/39 |
 
-The prompt was written while looking at these same fixtures, so the numbers are not a test on unseen cases. `shared` is also enforced by the harness.
+The rules alone agree with the experiments on 15 of the 18 captures.
+
+The prompt was written while looking at the 7 fixtures. The 18 captures (not in this repository) were not used for that, but they are the same two scenarios with other distances and seeds. They are scored against our own experiments, so the last column shows how well a model reads the experiments, not whether these are right. The models' answers do not change the stored conclusion.
 
 ### Switching the provider
 

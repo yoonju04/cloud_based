@@ -154,3 +154,20 @@ class Diagnosis(BaseModel):
     primary_layer: Outcome
     summary: str
     hypotheses: list[Hypothesis] = Field(default_factory=list)
+
+
+class Suspicion(BaseModel):
+    """A guess of the investigation agent, and the experiment that would check it."""
+
+    experiment: Literal["remove_sight", "remove_sensor", "replay_software", "remove_brake", "sil_simulator_local"]
+    claim: str
+    evidence_ids: list[str]
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+class Investigation(BaseModel):
+    """What the test team's side hands over: which evidence, and what it suspects."""
+
+    summary: str
+    evidence_ids: list[str]
+    suspicions: list[Suspicion] = Field(default_factory=list)

@@ -18,6 +18,8 @@ from handoff.rules import diagnose_evidence
 
 _FIELD = re.compile(r"""(?P<name>task_id|capsule_key)["']?\s*[:=]\s*["']?(?P<value>[A-Za-z0-9_\-]+)""")
 
+CHECKED_BY = {"perception": "remove_sight", "planning": "replay_software", "control": "remove_brake", "environment": "sil_simulator_local"}
+
 
 @dataclass
 class ToolCall:
@@ -42,7 +44,8 @@ class MockProvider:
     """Scripted sender/receiver.
 
     The sender calls the evidence tools, then one cross-capsule read that the
-    policy broker is expected to deny. The receiver runs the experiments of a
+    policy broker is expected to deny, and hands over everything with the rule
+    baseline's layers as suspicions. The receiver runs the experiments of a
     SIL-only failure and turns the tool JSON into hypotheses with the rule
     baseline. It does not look at the capsule itself.
     """
@@ -81,28 +84,24 @@ class MockProvider:
         if not denied:
             # Deliberate policy probe: another capsule's results are not this task's evidence.
             return self._calls([("read_results", {"capsule_key": "cap_other"})])
+        evidence = _successful(messages)
+        guess = diagnose_evidence({item["tool"]: item for item in evidence})
         return self._text({
             "task_id": task,
             "capsule_key": key,
             "sender": "sender",
-            "kind": "evidence_response",
-            "payload": {"evidence": _successful(messages)},
+            "kind": "handoff",
+            "payload": {
+                "summary": guess.summary,
+                "evidence_ids": [item["evidence_id"] for item in evidence],
+                "suspicions": [{"experiment": CHECKED_BY[h.layer], "claim": h.claim, "evidence_ids": h.evidence_ids, "confidence": h.confidence} for h in guess.hypotheses],
+            },
         })
 
     def _receiver(self, messages: list[dict], tools: list[dict]) -> LLMResult:
         task = _field(messages, "task_id")
         key = _field(messages, "capsule_key")
-        evidence = _latest_evidence(messages)
-        if evidence is None:
-            return self._text({
-                "task_id": task,
-                "capsule_key": key,
-                "sender": "receiver",
-                "kind": "evidence_request",
-                "payload": {
-                    "need": ["diff_manifest", "read_results", "align_timeseries", "braking_metrics", "slice_pre_contact"],
-                },
-            })
+        evidence = json.loads(next(m["content"] for m in messages if m.get("role") == "user" and '"kind": "handoff"' in m["content"]))
         bundle = {item["tool"]: item for item in evidence["payload"]["evidence"] if item.get("tool")}
         read = bundle["read_results"]
         if read["local"]["verdict"] == "PASS" and read["sil"]["verdict"] == "FAIL" and not any(m.get("role") == "tool" for m in messages):
@@ -316,18 +315,3 @@ def _has_denial(messages: list[dict]) -> bool:
         if payload.get("decision") == "deny":
             return True
     return False
-
-
-def _latest_evidence(messages: list[dict]) -> dict | None:
-    found = None
-    for message in messages:
-        content = (message.get("content") or "").strip()
-        if message.get("role") == "system" or not content.startswith("{"):
-            continue
-        try:
-            payload = json.loads(content)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(payload, dict) and payload.get("kind") == "evidence_response":
-            found = payload
-    return found

@@ -27,15 +27,18 @@ def evaluate(root: Path, provider=None, *, repeat: int = 1) -> dict:
         expected = json.loads((folder / "expected.json").read_text(encoding="utf-8"))["primary_layer"]
         rules = diagnose_capsule(capsule)
         experiments = Experiments(capsule)
-        concluded = conclude(capsule.result, experiments.finish())
+        found = experiments.finish()
+        concluded = conclude(capsule.result, found)
         for _ in range(repeat):
             audit = MemoryAudit()
             try:
                 run = run_agents(capsule, provider, audit, experiments=experiments)
                 answer, summary, usage = run.diagnosis.primary_layer, run.diagnosis.summary, run.usage
+                investigation = run.investigation
                 cited = [evidence_id for hypothesis in run.diagnosis.hypotheses for evidence_id in hypothesis.evidence_ids]
             except AgentLimitError as exc:
                 answer, summary, usage, cited = "failed", str(exc), exc.usage, []
+                investigation = exc.investigation
             produced = {(entry.get("result") or {}).get("evidence_id") for entry in audit.rows if entry.get("decision") == "allow"}
             rows.append({
                 "capsule": folder.name,
@@ -48,6 +51,7 @@ def evaluate(root: Path, provider=None, *, repeat: int = 1) -> dict:
                 "policy_denials": audit.denials(),
                 "citation_valid": all(evidence_id in produced for evidence_id in cited),
                 "agent_summary": summary,
+                "suspected": [found[s["experiment"]]["status"] for s in (investigation or {}).get("suspicions", [])],
                 "usage": usage,
             })
     count = len(rows)
@@ -72,6 +76,8 @@ def evaluate(root: Path, provider=None, *, repeat: int = 1) -> dict:
         "experiment_agreement": rate(lambda row: row["agent"] == row["experiments"]),
         "failed": sum(row["agent"] == "failed" for row in rows),
         "same_answer": sum(len(found) == 1 and found != {"failed"} for found in answers.values()) / len(answers) if answers else 0.0,
+        "suspicions": sum(len(row["suspected"]) for row in rows),
+        "suspicions_confirmed": sum(status == "supported" for row in rows for status in row["suspected"]),
         "citation_validity": rate(lambda row: row["citation_valid"]),
         "tool_calls": sum(row["tool_calls"] for row in rows),
         "policy_denials": sum(row["policy_denials"] for row in rows),
@@ -93,6 +99,7 @@ def format_report(report: dict) -> str:
         f"agent = experiments {report['experiment_agreement']:.2f}",
         f"same answer always  {report['same_answer']:.2f}",
         f"no answer           {report['failed']}",
+        f"suspicions confirmed by experiments {report['suspicions_confirmed']} of {report['suspicions']}",
         f"citation validity   {report['citation_validity']:.2f}",
         f"tool calls          {report['tool_calls']}",
         f"policy denials      {report['policy_denials']}",

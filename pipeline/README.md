@@ -14,14 +14,16 @@ The traces are real local-vs-SIL runs of `sil-failure-platform/fidelity` on the 
 | Investigation steps | `workflow.investigate` | Step Functions, idempotency key = capsule key |
 | Evidence tools | `handoff/evidence.py` | Lambda / ECS Fargate tools (MCAP slice, alignment, manifest diff, replay) |
 | Policy broker | `handoff/policy.py` | Deterministic policy broker |
+| Reproduction and experiments | `handoff/reproduction.py` | ECS Fargate (esmini or the Python world) |
 | Sender and receiver | `handoff/harness.py` | Bedrock AgentCore, A2A between the two agents, MCP tool definitions |
 | LLM | `handoff/llm.py` | Bedrock Converse (AgentCore). OpenAI-compatible is the other adapter |
 | Object store | `S3ObjectStore` (MinIO) | S3 (logs, MCAP, Parquet, baseline) |
 | Metadata, hypotheses, audit, RLS | `handoff/db.py` (Postgres) | RDS Postgres with row-level security |
+| Handoff page, approval | `handoff/report.py`, `workflow.decide`, `workflow.add_result` | FastAPI, Step Functions wait for a callback |
 | Read API | `GET /v1/capsules` | The FastAPI behind the dashboard |
 | Tier-2 GPU re-sim | not in this slice | AWS Batch on EC2 G5/G6 |
 
-States the worker runs, in order: `CheckIdempotency`, `LoadEvidence`, `RuleDiagnosis`, `AgentDiagnosis`, `PersistHypotheses`. A second POST of a diagnosed capsule returns `already_processed` and does not run them again. A message that still fails after three attempts is published to `handoff-events-dlq`.
+States the worker runs, in order: `CheckIdempotency`, `LoadEvidence`, `RuleDiagnosis`, `AgentDiagnosis`, `RunExperiments`, `PersistHypotheses`. A second POST of a diagnosed capsule returns `already_processed` and does not run them again. A message that still fails after three attempts is published to `handoff-events-dlq`.
 
 ## Capsule
 
@@ -87,6 +89,20 @@ The sample diagnosis is `control`. Both modes see the other car at t=0 and reque
 
 The hidden-stopped-car capsules are `perception`: SIL does not see the stopped car until the lead moves. Brake lag is a second hypothesis, not the primary one. Cases where both modes pass are `none`. The 8 m cut-in, where both collide, is `shared`.
 
+## Run one case on a laptop, without Docker
+
+```bash
+cd pipeline
+python -m handoff.cli investigate <capsule folder, or a SIL run .json that came alone>
+python -m handoff.cli decide <capsule_key> approve --by <name>     # or decline
+python -m handoff.cli result <capsule_key> <run.json>              # the approved run, back from the test team's machine
+python -m handoff.cli handoff <capsule_key>                        # print the page again
+```
+
+The case is kept in `var/` (`HANDOFF_VAR_DIR`). `--provider openai --model <id>` uses a real model. A SIL record without a local run gets one from the developer's own simulator. On the API the same steps are `GET /v1/capsules/{key}/handoff`, `POST .../sil-simulator/decision` (`{"approved": true, "by": "name"}`), and `POST .../sil-simulator/result`. The approval is recorded with the name that was given; there is no login yet.
+
+The experiments run on esmini when `ESMINI_LIB_PATH` names the library, otherwise in the Python world of `fidelity`. `HANDOFF_SIM_BACKEND` chooses one. The container image has no esmini. CARLA is never needed on the laptop.
+
 ## Tests, without Docker
 
 ```bash
@@ -98,7 +114,9 @@ pytest -q
 python -m handoff.cli eval fixtures/capsules
 ```
 
-The eval command prints accuracy against `expected.json`, agreement with the rule baseline, citation validity, tool-call count, and policy denials. With the mock provider those numbers are 1.00 accuracy, one denial per capsule (a cross-capsule read), and six tool calls per capsule.
+The eval command prints accuracy against `expected.json`, agreement with the rules and with the experiments, runs without an answer, replies sent back, tokens, and time. `--model` can be given several times and `--repeat 3` shows whether a model gives the same answer each time. A run without an answer is a miss. The mock scores 1.00 because it is the rules.
+
+`fixtures/carla/` holds two CARLA 0.9.15 captures. Their labels come from the esmini experiments, so they say how well an agent reads the experiments, not whether the experiments are right.
 
 ## Evidence and the rule baseline
 
@@ -117,19 +135,54 @@ The tools are ordinary functions:
 - **environment** — friction actually caps the sustained deceleration below the request. Wet asphalt at 0.8 g does **not** do that here, because 0.8 g is above the 7.5 m/s² request. The rule does not blame the road unless the trace shows the cap.
 - **planning** — the brake request itself moves, and detection delay does not explain it
 
-`none` and `shared` are outcomes, not layers. They mean "do not hand this off as a SIL-only failure."
+A car that is seen early and then hidden again counts from when it was in view without a break. `none` and `shared` are outcomes, not layers. They mean "do not hand this off as a SIL-only failure."
+
+## Reproduction and experiments
+
+For a capsule where only SIL collides, `handoff/reproduction.py` measures the SIL conditions from the trace, puts them into the developer's simulator, and takes them away one at a time.
+
+| Experiment | Layer | Supported when |
+| --- | --- | --- |
+| `reproduce` | | the same car is hit within 0.1 s of the record |
+| `remove_sight`, `remove_sensor` | perception | no run collides without it |
+| `replay_software` | planning | the developer's software decides differently on the recorded inputs |
+| `remove_brake` | control | no run collides without it |
+| `sil_simulator_local` | environment | the test team's simulator collides without the SIL conditions |
+
+If the failure is not reproduced, the `remove_` experiments count for nothing and no layer is named. The last experiment needs the test team's machine. When the capsule's local run came from the same simulator, it is already the answer. Otherwise it waits for a person to approve it, and a returned file is checked to be that run.
+
+Three diagnoses are stored: `rules`, `agent`, and `experiments`. The last one is the conclusion. Code makes it, so a model that fails or is wrong does not change it. When several layers are causes, the first in the order environment, perception, planning, control is primary. On `cut_in_gap_m_14_seed1` that gives perception (the lidar) where the label says control. Both the lidar and the brake are causes there.
 
 ## Agent harness
 
 `handoff/harness.py` is a small tool-calling loop, not a framework.
 
 1. The **receiver** (diagnosis orchestrator) sends an A2A envelope: `task_id`, `capsule_key`, `kind: evidence_request`.
-2. The **sender** (evidence extraction) calls tools. Each call is decided by the policy broker and written to the audit log, including denials. The sender replies with `kind: evidence_response` and the tool payloads.
-3. The receiver replies with `kind: hypothesis`: layer, claim, cited evidence ids, confidence.
+2. The **sender** (evidence extraction) calls the evidence tools and replies with `kind: evidence_response`. The harness attaches the tool results itself, so the model cannot change a number on the way.
+3. For a SIL-only failure the receiver now gets `run_experiment`. It sees numbers, not the verdict of the code.
+4. The receiver replies with `kind: hypothesis`: layer, claim, cited evidence ids, confidence.
 
-Limits, overridable in code: 8 model turns, 12 tool calls, 20 s. The mock provider is a script. It always requests the five tools, then one `read_results` for `cap_other`, which the broker denies, then it scores **only the tool JSON** with the same rules. It does not open the capsule itself. A test patches a tool result and checks that the hypothesis changes, so a canned label cannot pass.
+Each call is decided by the policy broker, which gives each agent only its own tools, and is written to the audit log, including denials and errors.
+
+An answer is sent back with the reason when it is not a valid envelope, when an experiment is missing, when it cites an evidence id that does not exist or no experiment of its layer, when it contains a number that is not in the tool results, or when `shared` contradicts the recorded verdicts. The meaning of the sentences is not checked. 429, 5xx, and network errors are tried three times.
+
+Limits, overridable in code: 20 model turns, 30 tool calls, 180 s, 4 replies sent back, 80 simulations. When one is reached the agent is stored as `failed` with the reason, and the rules and experiments stay.
+
+The mock provider is a script. It requests the five tools, then one `read_results` for `cap_other`, which the broker denies, runs the experiments, and scores **only the tool JSON** with the rules. It does not open the capsule itself. A test patches a tool result and checks that the hypothesis changes, so a canned label cannot pass.
 
 Tool definitions are MCP-style (`name`, `description`, `inputSchema`) in `TOOL_SCHEMAS`.
+
+### Scores of real models
+
+2026-12-08, prompt `ec17ea47`, OpenAI, 7 fixtures in the Python world, 3 runs each (21 runs per model):
+
+| Model | Same as the label | Same as the experiments | Capsules with the same answer 3 times | No answer | Sent back | Tokens |
+| --- | --- | --- | --- | --- | --- | --- |
+| gpt-4.1-mini | 17/21 | 20/21 | 6/7 | 0 | 14 | 252,882 |
+| gpt-5.4-mini | 18/21 | 19/21 | 5/7 | 0 | 5 | 241,127 |
+| gpt-5.4 | 18/21 | 21/21 | 7/7 | 0 | 1 | 210,785 |
+
+The prompt was written while looking at these same fixtures, so the numbers are not a test on unseen cases. `shared` is also enforced by the harness.
 
 ### Switching the provider
 
@@ -154,7 +207,7 @@ The system prompts in `harness.py` tell a real model to return the same envelope
 | --- | --- |
 | Sender and receiver processes | Two AgentCore agents |
 | JSON envelopes (`task_id`, `capsule_key`, `kind`, `payload`) | A2A messages between them |
-| `TOOL_SCHEMAS` | MCP tool definitions the runtime serves |
+| `TOOL_SCHEMAS`, `EXPERIMENT_SCHEMAS` | MCP tool definitions the runtime serves |
 | `PolicyBroker.authorize` before the function runs | The deterministic broker in front of tool execution |
 | `audit_log` rows | The app audit store (tool name, arguments, allow/deny, result) |
 | `BedrockProvider.complete` → `converse` | The model call AgentCore already makes |
@@ -164,14 +217,14 @@ Replacing the mock is the only change required to point the same loop at a model
 
 ## Postgres row-level security
 
-On Postgres, `init_db` enables and forces RLS on `capsules`, `diagnoses`, `hypotheses`, and `audit_log`. A policy keeps rows whose `tenant_id` equals the transaction-local setting `app.tenant`. The API and the worker set that on every transaction and connect as `handoff_app`, a role that is not a superuser (superusers bypass RLS even when it is forced). `DATABASE_ADMIN_URL` is the table owner, used only to create the tables and the policy. SQLite, used by the unit tests, does not support RLS; those tests filter `tenant_id` in the query instead. The demo tenant is `demo`.
+On Postgres, `init_db` enables and forces RLS on `capsules`, `diagnoses`, `hypotheses`, `experiments`, and `audit_log`. A policy keeps rows whose `tenant_id` equals the transaction-local setting `app.tenant`. The API and the worker set that on every transaction and connect as `handoff_app`, a role that is not a superuser (superusers bypass RLS even when it is forced). `DATABASE_ADMIN_URL` is the table owner, used only to create the tables and the policy. SQLite, used by the unit tests, does not support RLS; those tests filter `tenant_id` in the query instead. The demo tenant is `demo`.
 
 ## Next steps toward AWS
 
-1. Keep these interfaces and replace the bodies: Redis → SQS (visibility timeout, so a crash between receive and retry cannot drop a message), MinIO → S3, the EventBus body is already a PutEvents shape, `investigate` → a state machine with the five state names above.
+1. Keep these interfaces and replace the bodies: Redis → SQS (visibility timeout, so a crash between receive and retry cannot drop a message), MinIO → S3, the EventBus body is already a PutEvents shape, `investigate` → a state machine with the six state names above.
 2. Read MCAP into the same tick columns the CSV uses. The evidence functions do not need to change if the loader fills `Tick`.
 3. Put the sender and receiver on AgentCore. Point `HANDOFF_LLM_PROVIDER=bedrock` first, in this process, before splitting them into two runtimes.
-4. Tier-2 re-sim is not built. The place for it is a new state after `AgentDiagnosis` that submits an AWS Batch job (CARLA on G5/G6) and waits. Do not add a fake GPU result.
+4. Tier-2 re-sim is not built. The place for it is the approved `sil_simulator_local` experiment, which today a person runs by hand: a state that submits an AWS Batch job (CARLA on G5/G6) and waits. Do not add a fake GPU result.
 5. The dashboard is not in this slice. `GET /v1/capsules` and `GET /v1/capsules/{key}` are the read API it would call.
 6. Customer SIL (SIMPHERA / VEOS) still enters through the connector in the reference slide. This API accepts a capsule folder, which is the handoff object that connector would POST.
 
@@ -182,4 +235,4 @@ On Postgres, `init_db` enables and forces RLS on `capsules`, `diagnoses`, `hypot
 - Tier-2 Batch re-simulation.
 - Dashboard.
 - Commit audit rows for a failed attempt that rolls back the diagnosis transaction. Tool-call rows are committed on their own; orchestrator steps inside a failed transaction are not.
-- A real model has not been scored. The eval harness is ready for that run; it needs credentials in the environment, not in the repo.
+- Bedrock has not been called.

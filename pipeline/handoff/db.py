@@ -53,6 +53,21 @@ class DiagnosisRecord(Base):
     primary_layer: Mapped[str] = mapped_column(String(32))
     summary: Mapped[str] = mapped_column(Text)
     task_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    meta: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class ExperimentRecord(Base):
+    __tablename__ = "experiments"
+    __table_args__ = (UniqueConstraint("capsule_key", "name", name="uq_experiment_name"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    capsule_key: Mapped[str] = mapped_column(String(64), index=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    name: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(32))
+    evidence: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    decided_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -86,7 +101,7 @@ class AuditRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
-RLS_TABLES = ("capsules", "diagnoses", "hypotheses", "audit_log")
+RLS_TABLES = ("capsules", "diagnoses", "hypotheses", "experiments", "audit_log")
 _HOOK = False
 
 

@@ -1,11 +1,15 @@
+# Build from the repository root: the experiments use sil-failure-platform.
 FROM python:3.12-slim
 
 WORKDIR /app
-COPY requirements.txt .
+COPY pipeline/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY handoff ./handoff
-COPY schema ./schema
-COPY fixtures ./fixtures
-ENV PYTHONUNBUFFERED=1
+COPY sil-failure-platform/fidelity ./sil-failure-platform/fidelity
+COPY sil-failure-platform/autonomy ./sil-failure-platform/autonomy
+COPY sil-failure-platform/adapters ./sil-failure-platform/adapters
+COPY pipeline/handoff ./handoff
+COPY pipeline/schema ./schema
+COPY pipeline/fixtures ./fixtures
+ENV PYTHONUNBUFFERED=1 HANDOFF_PLATFORM_DIR=/app/sil-failure-platform
 EXPOSE 8080
 CMD ["python", "-m", "handoff.api"]

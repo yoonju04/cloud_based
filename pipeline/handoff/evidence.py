@@ -21,6 +21,7 @@ from handoff.models import Capsule, Tick
 BRAKE_WINDOW_S = 0.25
 ONSET_DROP_MPS = 0.15
 ALIGN_TOLERANCE_S = 0.02
+HIDDEN_S = 0.15  # shorter gaps are one missed lidar frame
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -56,7 +57,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "braking_metrics",
         "description": (
-            "First detection, brake-request time, brake onset, sustained pre-impact deceleration, "
+            "First detection, since when each car was in view without a break, brake-request time, brake onset, sustained pre-impact deceleration, "
             "and peak deceleration including the contact sample. The peak can include the impact spike; "
             "the sustained value cannot."
         ),
@@ -208,6 +209,23 @@ def _first_detection(ticks: list[Tick]) -> dict[str, float]:
     return {name: round(t, 4) for name, t in found.items()}
 
 
+def _seen_since(ticks: list[Tick], request_s: float | None) -> dict[str, float]:
+    """Since when each car was in view without a break, up to the brake request.
+
+    A car can be seen early, then hidden for seconds. Its first detection says nothing about that.
+    """
+    since: dict[str, float] = {}
+    last: dict[str, float] = {}
+    for tick in ticks:
+        if request_s is not None and tick.t > request_s + 1e-9:
+            break
+        for name in tick.visible:
+            if name not in last or tick.t - last[name] > HIDDEN_S:
+                since[name] = round(tick.t, 4)
+            last[name] = tick.t
+    return since
+
+
 def _requested_decel(ticks: list[Tick]) -> float | None:
     asked = [-tick.request for tick in ticks if tick.request < 0]
     if not asked:
@@ -239,6 +257,10 @@ def braking_metrics(capsule: Capsule) -> dict[str, Any]:
         "first_detection_s": {
             "local": _first_detection(capsule.local_ticks),
             "sil": _first_detection(capsule.sil_ticks),
+        },
+        "in_view_since_s": {
+            "local": _seen_since(capsule.local_ticks, capsule.result.local.brake_request_s),
+            "sil": _seen_since(capsule.sil_ticks, capsule.result.sil.brake_request_s),
         },
         "window_s": BRAKE_WINDOW_S,
         "note": (

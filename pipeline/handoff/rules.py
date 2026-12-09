@@ -89,6 +89,15 @@ def diagnose_evidence(bundle: dict[str, Any]) -> Diagnosis:
             summary="Local collides and SIL passes. This baseline explains SIL-only failures.",
         )
 
+    if not sil_fail:
+        noise = _num(_change(bundle, "realism.position_noise_m")[1]) or 0.0
+        return Diagnosis(
+            primary_layer="none",
+            summary="Neither mode collides, but one braked before anything happened"
+            + (f" (SIL request {_fmt_s(sil.get('brake_request_s'))}, position noise {noise} m)" if sil_phantom else "")
+            + ". That pass is luck, not a safe pass.",
+        )
+
     scores, max_delay = _score(bundle)
     ranked = sorted(scores.items(), key=lambda item: (-item[1], LAYER_ORDER.index(item[0])))
     best_layer, best_score = ranked[0]
@@ -124,6 +133,8 @@ def _score(bundle: dict[str, Any]) -> tuple[dict[Layer, float], float]:
     seen = (braking.get("first_detection_s") or {})
     local_seen = seen.get("local") or {}
     sil_seen = seen.get("sil") or {}
+    since = braking.get("in_view_since_s") or {}
+    local_since, sil_since = since.get("local") or {}, since.get("sil") or {}
     max_delay = 0.0
     for name in set(local_seen) | set(sil_seen):
         local_t = local_seen.get(name)
@@ -131,6 +142,8 @@ def _score(bundle: dict[str, Any]) -> tuple[dict[Layer, float], float]:
         if local_t is None:
             continue
         delay = 5.0 if sil_t is None else float(sil_t) - float(local_t)
+        if name in local_since and name in sil_since:  # seen early and then hidden again is late too
+            delay = max(delay, float(sil_since[name]) - float(local_since[name]))
         if delay > 0.2:
             scores["perception"] += 2.0
             max_delay = max(max_delay, delay)
@@ -234,6 +247,10 @@ def _claim(layer: Layer, bundle: dict[str, Any], max_delay: float) -> str:
             bits.append(f"{name} local {_fmt_s((seen.get('local') or {}).get(name))} / SIL {_fmt_s((seen.get('sil') or {}).get(name))}")
         _, los = _change(bundle, "realism.line_of_sight")
         occluded = " SIL uses line-of-sight, so a hidden car is absent until it is uncovered." if los else ""
+        since = (braking.get("in_view_since_s") or {}).get("sil") or {}
+        late = [f"{name} {_fmt_s(t)}" for name, t in sorted(since.items()) if t > ((seen.get("sil") or {}).get(name) or 0.0) + 0.2]
+        if late:
+            bits.append(f"hidden again on SIL, in view without a break only since: {', '.join(late)}")
         return f"Detection diverges ({'; '.join(bits)}). Largest delay {max_delay:.3f}s.{occluded}"
     if layer == "control":
         dead = _change(bundle, "realism.brake_dead_time_s")[1]

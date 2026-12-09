@@ -32,4 +32,4 @@ class MemoryAudit:
         return sum(row.get("decision") == "deny" for row in self.rows)
 
     def tool_calls(self) -> int:
-        return sum(row.get("actor") in {"sender", "receiver"} for row in self.rows)
+        return sum(row.get("actor") in {"sender", "receiver"} and row.get("decision") != "reject" for row in self.rows)

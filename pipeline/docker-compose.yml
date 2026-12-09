@@ -50,7 +50,9 @@ services:
       retries: 20
 
   api:
-    build: .
+    build: &build
+      context: ..
+      dockerfile: pipeline/Dockerfile
     command: python -m handoff.api
     environment:
       <<: *app
@@ -65,7 +67,7 @@ services:
         condition: service_started
 
   worker:
-    build: .
+    build: *build
     command: python -m handoff.worker
     environment:
       <<: *app
@@ -80,7 +82,7 @@ services:
   # Not started by `docker compose up`. Run it once the stack is up:
   #   docker compose run --rm ingest
   ingest:
-    build: .
+    build: *build
     profiles: ["demo"]
     environment:
       <<: *app

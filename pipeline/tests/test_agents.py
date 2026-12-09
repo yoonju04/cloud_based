@@ -14,7 +14,7 @@ def test_mock_agent_cites_tool_evidence_and_matches_the_control_label():
     capsule = load_capsule_dir(CUT_IN)
     run = run_agents(capsule, MockProvider())
     assert run.diagnosis.primary_layer == "control"
-    assert run.audit.tool_calls() == 6
+    assert run.audit.tool_calls() == 11  # 5 evidence tools, 1 denied read, 5 experiments
     assert run.audit.denials() == 1
     denied = next(row for row in run.audit.rows if row["decision"] == "deny")
     assert denied["arguments"]["capsule_key"] == "cap_other"

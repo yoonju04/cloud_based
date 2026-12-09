@@ -1,4 +1,6 @@
-"""Compare the agent and the rule baseline to labeled expected causes."""
+"""Compare the agent, the rule baseline, and the experiments to labeled expected causes.
+
+A run in which the agents give no answer counts as a miss."""
 
 from __future__ import annotations
 
@@ -7,8 +9,9 @@ from pathlib import Path
 
 from handoff.audit import MemoryAudit
 from handoff.convert import load_capsule_dir
-from handoff.harness import run_agents
+from handoff.harness import AgentLimitError, run_agents
 from handoff.llm import MockProvider
+from handoff.reproduction import Experiments, conclude
 from handoff.rules import diagnose_capsule
 
 
@@ -16,34 +19,41 @@ def capsule_dirs(root: Path) -> list[Path]:
     return sorted(path for path in root.iterdir() if path.is_dir() and (path / "expected.json").is_file())
 
 
-def evaluate(root: Path, provider=None) -> dict:
+def evaluate(root: Path, provider=None, *, repeat: int = 1) -> dict:
     provider = provider or MockProvider()
     rows = []
     for folder in capsule_dirs(root):
         capsule = load_capsule_dir(folder)
         expected = json.loads((folder / "expected.json").read_text(encoding="utf-8"))["primary_layer"]
         rules = diagnose_capsule(capsule)
-        audit = MemoryAudit()
-        agent_run = run_agents(capsule, provider, audit)
-        agent = agent_run.diagnosis
-        cited = [evidence_id for hypothesis in agent.hypotheses for evidence_id in hypothesis.evidence_ids]
-        produced = set()
-        for entry in audit.rows:
-            result = entry.get("result") or {}
-            if entry.get("decision") == "allow" and result.get("evidence_id"):
-                produced.add(result["evidence_id"])
-        rows.append({
-            "capsule": folder.name,
-            "capsule_key": capsule.manifest.capsule_key,
-            "expected": expected,
-            "rules": rules.primary_layer,
-            "agent": agent.primary_layer,
-            "tool_calls": audit.tool_calls(),
-            "policy_denials": audit.denials(),
-            "citation_valid": all(evidence_id in produced for evidence_id in cited),
-            "agent_summary": agent.summary,
-        })
+        experiments = Experiments(capsule)
+        concluded = conclude(capsule.result, experiments.finish())
+        for _ in range(repeat):
+            audit = MemoryAudit()
+            try:
+                run = run_agents(capsule, provider, audit, experiments=experiments)
+                answer, summary, usage = run.diagnosis.primary_layer, run.diagnosis.summary, run.usage
+                cited = [evidence_id for hypothesis in run.diagnosis.hypotheses for evidence_id in hypothesis.evidence_ids]
+            except AgentLimitError as exc:
+                answer, summary, usage, cited = "failed", str(exc), exc.usage, []
+            produced = {(entry.get("result") or {}).get("evidence_id") for entry in audit.rows if entry.get("decision") == "allow"}
+            rows.append({
+                "capsule": folder.name,
+                "capsule_key": capsule.manifest.capsule_key,
+                "expected": expected,
+                "rules": rules.primary_layer,
+                "experiments": concluded.primary_layer,
+                "agent": answer,
+                "tool_calls": audit.tool_calls(),
+                "policy_denials": audit.denials(),
+                "citation_valid": all(evidence_id in produced for evidence_id in cited),
+                "agent_summary": summary,
+                "usage": usage,
+            })
     count = len(rows)
+    answers: dict[str, set[str]] = {}
+    for row in rows:
+        answers.setdefault(row["capsule"], set()).add(row["agent"])
 
     def rate(predicate) -> float:
         if count == 0:
@@ -52,31 +62,50 @@ def evaluate(root: Path, provider=None) -> dict:
 
     return {
         "n": count,
+        "model": rows[0]["usage"]["model"] if rows else "",
+        "prompt_version": rows[0]["usage"]["prompt_version"] if rows else "",
+        "repeat": repeat,
         "accuracy": rate(lambda row: row["agent"] == row["expected"]),
         "rule_accuracy": rate(lambda row: row["rules"] == row["expected"]),
+        "experiment_accuracy": rate(lambda row: row["experiments"] == row["expected"]),
         "agreement": rate(lambda row: row["agent"] == row["rules"]),
+        "experiment_agreement": rate(lambda row: row["agent"] == row["experiments"]),
+        "failed": sum(row["agent"] == "failed" for row in rows),
+        "same_answer": sum(len(found) == 1 and found != {"failed"} for found in answers.values()) / len(answers) if answers else 0.0,
         "citation_validity": rate(lambda row: row["citation_valid"]),
         "tool_calls": sum(row["tool_calls"] for row in rows),
         "policy_denials": sum(row["policy_denials"] for row in rows),
+        "rejections": sum(row["usage"]["rejections"] for row in rows),
+        "tokens": sum(row["usage"]["tokens"] for row in rows),
+        "seconds": round(sum(row["usage"]["seconds"] for row in rows), 1),
         "rows": rows,
     }
 
 
 def format_report(report: dict) -> str:
     lines = [
-        f"capsules            {report['n']}",
+        f"model               {report['model']} (prompt {report['prompt_version']})",
+        f"runs                {report['n']} ({report['repeat']} per capsule)",
         f"accuracy vs labels  {report['accuracy']:.2f}",
         f"rule accuracy       {report['rule_accuracy']:.2f}",
-        f"agent/rule agreement {report['agreement']:.2f}",
+        f"experiment accuracy {report['experiment_accuracy']:.2f}",
+        f"agent = rules       {report['agreement']:.2f}",
+        f"agent = experiments {report['experiment_agreement']:.2f}",
+        f"same answer always  {report['same_answer']:.2f}",
+        f"no answer           {report['failed']}",
         f"citation validity   {report['citation_validity']:.2f}",
         f"tool calls          {report['tool_calls']}",
         f"policy denials      {report['policy_denials']}",
+        f"replies sent back   {report['rejections']}",
+        f"tokens              {report['tokens']}",
+        f"seconds             {report['seconds']}",
         "",
-        f"{'capsule':<52} {'label':<14} {'rules':<14} {'agent':<14} {'tools':>5} {'denials':>7}",
+        f"{'capsule':<42} {'label':<11} {'rules':<11} {'experiments':<11} {'agent':<11} {'tools':>5} {'denials':>7} {'back':>4}",
     ]
     for row in report["rows"]:
         lines.append(
-            f"{row['capsule']:<52} {row['expected']:<14} {row['rules']:<14} {row['agent']:<14} "
-            f"{row['tool_calls']:>5} {row['policy_denials']:>7}"
+            f"{row['capsule']:<42} {row['expected']:<11} {row['rules']:<11} {row['experiments']:<11} {row['agent']:<11} "
+            f"{row['tool_calls']:>5} {row['policy_denials']:>7} {row['usage']['rejections']:>4}"
+            + (f"  {row['agent_summary']}" if row["agent"] == "failed" else "")
         )
     return "\n".join(lines)

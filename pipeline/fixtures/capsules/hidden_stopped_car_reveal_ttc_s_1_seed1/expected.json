@@ -1,0 +1,4 @@
+{
+  "primary_layer": "perception",
+  "rationale": "SIL does not see the stopped car until the lead moves out of the way. Brake lag is also present, and it is secondary."
+}

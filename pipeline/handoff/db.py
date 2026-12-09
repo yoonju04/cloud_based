@@ -1,0 +1,211 @@
+"""RDS stand-in. SQLAlchemy on Postgres in compose, SQLite in unit tests.
+
+Row Level Security is applied on Postgres only: a session sees rows whose
+tenant_id matches the transaction-local `app.tenant` setting.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import DateTime, Float, Integer, String, Text, UniqueConstraint, create_engine, event, text
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+from sqlalchemy.types import JSON
+
+from handoff.audit import AuditLog
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class CapsuleRecord(Base):
+    __tablename__ = "capsules"
+
+    capsule_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    idempotency_key: Mapped[str] = mapped_column(String(64), index=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    scenario: Mapped[str] = mapped_column(String(128))
+    parameter_value: Mapped[float] = mapped_column(Float)
+    seed: Mapped[int] = mapped_column(Integer)
+    backend: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(32), default="queued")
+    manifest: Mapped[dict] = mapped_column(JSON)
+    result: Mapped[dict] = mapped_column(JSON)
+    object_prefix: Mapped[str] = mapped_column(String(256))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class DiagnosisRecord(Base):
+    __tablename__ = "diagnoses"
+    __table_args__ = (UniqueConstraint("capsule_key", "source", name="uq_diagnosis_source"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    capsule_key: Mapped[str] = mapped_column(String(64), index=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    source: Mapped[str] = mapped_column(String(16))
+    primary_layer: Mapped[str] = mapped_column(String(32))
+    summary: Mapped[str] = mapped_column(Text)
+    task_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class HypothesisRecord(Base):
+    __tablename__ = "hypotheses"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    diagnosis_id: Mapped[int] = mapped_column(Integer, index=True)
+    capsule_key: Mapped[str] = mapped_column(String(64), index=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    layer: Mapped[str] = mapped_column(String(32))
+    claim: Mapped[str] = mapped_column(Text)
+    evidence_ids: Mapped[list] = mapped_column(JSON)
+    confidence: Mapped[float] = mapped_column(Float)
+    rank: Mapped[int] = mapped_column(Integer)
+
+
+class AuditRecord(Base):
+    __tablename__ = "audit_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    capsule_key: Mapped[str] = mapped_column(String(64), index=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    task_id: Mapped[str] = mapped_column(String(64))
+    actor: Mapped[str] = mapped_column(String(32))
+    tool_name: Mapped[str] = mapped_column(String(64))
+    arguments: Mapped[dict] = mapped_column(JSON)
+    decision: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str] = mapped_column(Text)
+    result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+RLS_TABLES = ("capsules", "diagnoses", "hypotheses", "audit_log")
+_HOOK = False
+
+
+def make_engine(url: str):
+    if url.startswith("sqlite"):
+        # A file database, so the audit log can commit on its own connection
+        # while an investigation transaction is open. check_same_thread is off
+        # because the FastAPI test client calls the app from a worker thread.
+        return create_engine(url, connect_args={"check_same_thread": False})
+    return create_engine(url, pool_pre_ping=True)
+
+
+def make_session_factory(engine) -> sessionmaker[Session]:
+    global _HOOK
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    if not _HOOK:
+        event.listen(Session, "after_begin", _set_tenant)
+        _HOOK = True
+    return factory
+
+
+def _set_tenant(session: Session, transaction, connection) -> None:
+    tenant = session.info.get("tenant")
+    if tenant and connection.dialect.name == "postgresql":
+        connection.execute(text("SELECT set_config('app.tenant', :tenant, true)"), {"tenant": tenant})
+
+
+def init_db(engine) -> None:
+    if engine.dialect.name == "postgresql":
+        # API and worker start together. create_all is not safe to run twice
+        # at the same moment on Postgres (the row-type for a new table races).
+        # This connection is the table owner. The API then connects as
+        # handoff_app, which is not a superuser, so row-level security applies.
+        with engine.connect() as lock:
+            lock.execute(text("SELECT pg_advisory_lock(8675309)"))
+            lock.commit()
+            try:
+                _ensure_app_role(engine)
+                Base.metadata.create_all(engine)
+                _grant_app_role(engine)
+                _enable_rls(engine)
+            finally:
+                lock.execute(text("SELECT pg_advisory_unlock(8675309)"))
+                lock.commit()
+        return
+    Base.metadata.create_all(engine)
+
+
+def _ensure_app_role(engine) -> None:
+    with engine.begin() as connection:
+        connection.execute(text("""
+            DO $$
+            BEGIN
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'handoff_app') THEN
+                CREATE ROLE handoff_app LOGIN PASSWORD 'handoff' NOSUPERUSER NOBYPASSRLS;
+              ELSE
+                ALTER ROLE handoff_app LOGIN PASSWORD 'handoff' NOSUPERUSER NOBYPASSRLS;
+              END IF;
+            END $$;
+        """))
+        connection.execute(text("GRANT USAGE ON SCHEMA public TO handoff_app"))
+
+
+def _grant_app_role(engine) -> None:
+    with engine.begin() as connection:
+        connection.execute(text(
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO handoff_app"
+        ))
+        connection.execute(text(
+            "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO handoff_app"
+        ))
+
+
+def _enable_rls(engine) -> None:
+    # ENABLE is idempotent. Creating the policy is not, so a second process
+    # must tolerate "already exists".
+    for table in RLS_TABLES:
+        with engine.begin() as connection:
+            connection.execute(text(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
+            connection.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
+        try:
+            with engine.begin() as connection:
+                connection.execute(text(
+                    f"CREATE POLICY tenant_isolation ON {table} "
+                    "USING (tenant_id = current_setting('app.tenant', true)) "
+                    "WITH CHECK (tenant_id = current_setting('app.tenant', true))"
+                ))
+        except Exception as exc:
+            if "already exists" not in str(exc).lower():
+                raise
+
+
+class DbAudit(AuditLog):
+    """Commits every tool call immediately, so a later failure still leaves the log."""
+
+    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+        self.session_factory = session_factory
+
+    def write(self, **kwargs: Any) -> None:
+        result = kwargs.get("result")
+        if result is not None:
+            encoded = json.dumps(result)
+            if len(encoded) > 8000:
+                result = {"truncated": True, "evidence_id": result.get("evidence_id"), "tool": result.get("tool")}
+        record = AuditRecord(
+            capsule_key=kwargs["capsule_key"],
+            tenant_id=kwargs.get("tenant_id") or "demo",
+            task_id=kwargs.get("task_id") or "",
+            actor=kwargs.get("actor") or "",
+            tool_name=kwargs.get("tool_name") or "",
+            arguments=kwargs.get("arguments") or {},
+            decision=kwargs.get("decision") or "",
+            reason=kwargs.get("reason") or "",
+            result=result,
+        )
+        session = self.session_factory()
+        session.info["tenant"] = record.tenant_id
+        try:
+            session.add(record)
+            session.commit()
+        finally:
+            session.close()

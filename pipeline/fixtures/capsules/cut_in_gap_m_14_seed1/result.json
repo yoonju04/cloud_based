@@ -1,0 +1,32 @@
+{
+  "local": {
+    "brake_request_s": 2.75,
+    "collision": false,
+    "contact_s": null,
+    "contact_speed_mps": null,
+    "first_seen_s": {
+      "Other": 0.0
+    },
+    "min_gap_m": 5.494,
+    "mode": "local",
+    "notes": {},
+    "phantom_brake": false,
+    "simulator": "python (no simulator)",
+    "verdict": "PASS"
+  },
+  "sil": {
+    "brake_request_s": 2.8,
+    "collision": true,
+    "contact_s": 5.25,
+    "contact_speed_mps": 0.917,
+    "first_seen_s": {
+      "Other": 0.0
+    },
+    "min_gap_m": -0.017,
+    "mode": "sil",
+    "notes": {},
+    "phantom_brake": false,
+    "simulator": "python (no simulator)",
+    "verdict": "FAIL"
+  }
+}

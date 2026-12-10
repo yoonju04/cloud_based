@@ -75,7 +75,8 @@ def test_committed_capsules_match_labels_and_the_agent_eval():
     assert report["agreement"] == 1
     assert report["citation_validity"] == 1
     assert report["policy_denials"] == report["n"]
-    assert report["tool_calls"] == 6 * report["n"]
+    assert report["tool_calls"] == 6 * 7 + 5 * 4  # experiments only where SIL alone collides
+    assert report["failed"] == 0
     text = format_report(report)
     assert "accuracy vs labels  1.00" in text
     assert "policy denials" in text

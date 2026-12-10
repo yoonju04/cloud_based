@@ -54,7 +54,7 @@ def test_ingest_is_idempotent_and_the_diagnosis_is_readable(tmp_path):
     assert again.json()["status"] == "already_processed"
     assert process_one(services) is False
     with services.sessions() as session:
-        assert session.query(DiagnosisRecord).filter(DiagnosisRecord.capsule_key == key).count() == 2
+        assert session.query(DiagnosisRecord).filter(DiagnosisRecord.capsule_key == key).count() == 3
 
     audit = client.get(f"/v1/capsules/{key}/audit").json()["entries"]
     tools = [row for row in audit if row["actor"] == "sender"]

@@ -1,8 +1,12 @@
 """Local Step Functions path.
 
 States, in order: CheckIdempotency, LoadEvidence, RuleDiagnosis, AgentDiagnosis,
-PersistHypotheses. The idempotency key is the capsule key. A second submission
+RunExperiments, PersistHypotheses. The idempotency key is the capsule key. A second submission
 of a diagnosed capsule does not run the states again.
+
+The stored conclusion is the one named `experiments`. Code makes it from the
+experiments, so it is there when the agents fail. The run on the test team's
+simulator waits for a person: `decide`, then `add_result`.
 
 API Gateway (the FastAPI app) only calls the event bus. The worker, standing
 in for a Lambda subscribed to SQS, runs `investigate`.
@@ -10,6 +14,7 @@ in for a Lambda subscribed to SQS, runs `investigate`.
 
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 
 from sqlalchemy.exc import IntegrityError
@@ -18,9 +23,10 @@ from handoff.convert import capsule_identity
 from handoff.evidence import csv_to_ticks, ticks_to_csv, ticks_to_parquet
 from handoff.harness import AgentLimitError, run_agents
 from handoff.models import Capsule, Diagnosis, Manifest, PairedResult
+from handoff.reproduction import EXPERIMENTS, Experiments, check_sil_simulator_run, conclude, sil_simulator_command
 from handoff.resources import QUEUE_NAME, Services, object_key
 from handoff.rules import diagnose_capsule
-from handoff.db import CapsuleRecord, DiagnosisRecord, HypothesisRecord
+from handoff.db import CapsuleRecord, DiagnosisRecord, ExperimentRecord, HypothesisRecord
 
 MAX_ATTEMPTS = 3
 
@@ -31,6 +37,10 @@ class MissingCapsule(RuntimeError):
 
 class RejectedCapsule(ValueError):
     pass
+
+
+class NotWaiting(RuntimeError):
+    """The experiment is not at the step this decision or result belongs to."""
 
 
 @contextmanager
@@ -103,21 +113,74 @@ def investigate(services: Services, event: dict) -> dict:
         _step(services, key, tenant, "LoadEvidence", "manifest, result, and telemetry loaded")
         rules = diagnose_capsule(capsule)
         _step(services, key, tenant, "RuleDiagnosis", rules.primary_layer)
+        experiments = Experiments(capsule)
         try:
-            agent_run = run_agents(capsule, services.provider, services.audit)
-            agent = agent_run.diagnosis
-            task_id = agent_run.task_id
-            agent_reason = agent.primary_layer
+            run = run_agents(capsule, services.provider, services.audit, experiments=experiments)
+            agent, investigation, task_id, usage, stopped = run.diagnosis, run.investigation, run.task_id, run.usage, None
         except AgentLimitError as exc:
-            agent = Diagnosis(primary_layer="none", summary=f"agent stopped: {exc}", hypotheses=[])
-            task_id = ""
-            agent_reason = str(exc)
-        _step(services, key, tenant, "AgentDiagnosis", agent_reason)
-        _save(session, capsule, "rules", rules, task_id=None)
-        _save(session, capsule, "agent", agent, task_id=task_id or None)
+            agent, investigation, task_id, usage, stopped = None, exc.investigation, None, exc.usage, str(exc)
+        _step(services, key, tenant, "AgentDiagnosis", f"failed: {stopped}" if agent is None else agent.primary_layer)
+        found = experiments.finish()
+        conclusion = conclude(capsule.result, found)
+        _step(services, key, tenant, "RunExperiments", f"{conclusion.primary_layer}, {experiments.simulations} simulations")
+        _save(session, row, "rules", rules)
+        if investigation:
+            # Not one of the diagnoses: these are guesses, and nothing is concluded from them.
+            usage["investigation"] = {k: v for k, v in investigation.items() if k != "evidence"}
+            services.objects.put_bytes(object_key(tenant, key, "investigation.json"), json.dumps(investigation, ensure_ascii=False).encode(), "application/json")
+        _save(session, row, "agent", agent, task_id=task_id, meta=usage, stopped=stopped)
+        _save(session, row, "experiments", conclusion, meta={"simulations": experiments.simulations, "simulator": experiments.backend})
+        for name, item in found.items():
+            session.add(ExperimentRecord(capsule_key=key, tenant_id=tenant, name=name, **item))
         row.status = "diagnosed"
-    _step(services, key, tenant, "PersistHypotheses", "rules and agent diagnoses stored")
+    _step(services, key, tenant, "PersistHypotheses", "rules, agent, and experiment diagnoses stored")
     return {"capsule_key": key, "status": "diagnosed"}
+
+
+def decide(services: Services, key: str, tenant: str, *, approved: bool, by: str) -> dict:
+    """A person approves or declines the run on the test team's simulator. Nothing is started from here."""
+    with _session(services, tenant) as session:
+        row, waiting = _waiting(session, key, tenant, "waiting_for_approval")
+        waiting.status = "waiting_for_result" if approved else "declined"
+        waiting.evidence = {"command": sil_simulator_command(_load(services, row))} if approved else None
+        waiting.decided_by = by
+    _step(services, key, tenant, "Approval", f"{by}: {'approved' if approved else 'declined'}")
+    return get_capsule(services, key, tenant)  # type: ignore[return-value]
+
+
+def add_result(services: Services, key: str, tenant: str, run: dict) -> dict:
+    """Take the approved run back in and make the conclusion again. ValueError when it is another run."""
+    with _session(services, tenant) as session:
+        row, waiting = _waiting(session, key, tenant, "waiting_for_result")
+        checked = check_sil_simulator_run(_load(services, row), run)
+        waiting.status, waiting.evidence = checked["status"], checked["evidence"]
+        session.flush()
+        found = {e.name: {"status": e.status, "evidence": e.evidence} for e in session.query(ExperimentRecord).filter(ExperimentRecord.capsule_key == key)}
+        conclusion = conclude(PairedResult.model_validate(row.result), {name: found[name] for name in EXPERIMENTS})
+        old = session.query(DiagnosisRecord).filter(DiagnosisRecord.capsule_key == key, DiagnosisRecord.source == "experiments").one()
+        meta = old.meta
+        session.query(HypothesisRecord).filter(HypothesisRecord.diagnosis_id == old.id).delete()
+        session.delete(old)
+        session.flush()
+        _save(session, row, "experiments", conclusion, meta=meta)
+        status = waiting.status
+    _step(services, key, tenant, "SilSimulatorResult", f"{status}, conclusion {conclusion.primary_layer}")
+    return get_capsule(services, key, tenant)  # type: ignore[return-value]
+
+
+def _waiting(session, key: str, tenant: str, status: str) -> tuple[CapsuleRecord, ExperimentRecord]:
+    row = session.get(CapsuleRecord, key)
+    if row is None or row.tenant_id != tenant:
+        raise MissingCapsule(key)
+    found = (
+        session.query(ExperimentRecord)
+        .filter(ExperimentRecord.capsule_key == key, ExperimentRecord.name == "sil_simulator_local")
+        .with_for_update()
+        .one_or_none()
+    )
+    if found is None or found.status != status:
+        raise NotWaiting(f"sil_simulator_local is {found.status if found else 'not part of this capsule'}, not {status}")
+    return row, found
 
 
 def process_one(services: Services) -> bool:
@@ -186,6 +249,38 @@ def list_audit(services: Services, key: str, tenant: str) -> list[dict]:
         ]
 
 
+# Audit steps a person has to see. The screen turns these into notifications.
+EVENT_STEPS = ("PersistHypotheses", "Approval", "SilSimulatorResult")
+
+
+def list_events(services: Services, tenant: str, *, after: int = 0, limit: int = 50) -> list[dict]:
+    """Steps that hand the case to the other team, newest first. The stand-in for NotifyCollaborators."""
+    from handoff.db import AuditRecord
+
+    with _session(services, tenant) as session:
+        rows = (
+            session.query(AuditRecord, CapsuleRecord.scenario, CapsuleRecord.parameter_value, CapsuleRecord.seed)
+            .join(CapsuleRecord, CapsuleRecord.capsule_key == AuditRecord.capsule_key)
+            .filter(AuditRecord.tenant_id == tenant, AuditRecord.tool_name.in_(EVENT_STEPS), AuditRecord.id > after)
+            .order_by(AuditRecord.id.desc())
+            .limit(limit)
+            .all()
+        )
+        return [
+            {
+                "id": row.id,
+                "capsule_key": row.capsule_key,
+                "step": row.tool_name,
+                "reason": row.reason,
+                "scenario": scenario,
+                "parameter_value": value,
+                "seed": seed,
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+            }
+            for row, scenario, value, seed in rows
+        ]
+
+
 def _accept(row: CapsuleRecord, status: str) -> dict:
     return {"capsule_key": row.capsule_key, "idempotency_key": row.idempotency_key, "status": status}
 
@@ -236,29 +331,31 @@ def _load(services: Services, row: CapsuleRecord) -> Capsule:
     )
 
 
-def _save(session, capsule: Capsule, source: str, diagnosis: Diagnosis, task_id: str | None) -> None:
+def _save(session, row: CapsuleRecord, source: str, diagnosis: Diagnosis | None, *, task_id: str | None = None,
+          meta: dict | None = None, stopped: str | None = None) -> None:
     existing = (
         session.query(DiagnosisRecord)
-        .filter(DiagnosisRecord.capsule_key == capsule.manifest.capsule_key, DiagnosisRecord.source == source)
+        .filter(DiagnosisRecord.capsule_key == row.capsule_key, DiagnosisRecord.source == source)
         .one_or_none()
     )
     if existing is not None:
         return
     record = DiagnosisRecord(
-        capsule_key=capsule.manifest.capsule_key,
-        tenant_id=capsule.manifest.tenant_id,
+        capsule_key=row.capsule_key,
+        tenant_id=row.tenant_id,
         source=source,
-        primary_layer=diagnosis.primary_layer,
-        summary=diagnosis.summary,
+        primary_layer=diagnosis.primary_layer if diagnosis else "failed",
+        summary=diagnosis.summary if diagnosis else stopped or "",
         task_id=task_id,
+        meta=meta or {},
     )
     session.add(record)
     session.flush()
-    for rank, hypothesis in enumerate(diagnosis.hypotheses, start=1):
+    for rank, hypothesis in enumerate(diagnosis.hypotheses if diagnosis else [], start=1):
         session.add(HypothesisRecord(
             diagnosis_id=record.id,
-            capsule_key=capsule.manifest.capsule_key,
-            tenant_id=capsule.manifest.tenant_id,
+            capsule_key=row.capsule_key,
+            tenant_id=row.tenant_id,
             layer=hypothesis.layer,
             claim=hypothesis.claim,
             evidence_ids=list(hypothesis.evidence_ids),
@@ -306,6 +403,7 @@ def _view(session, row: CapsuleRecord) -> dict:
             "primary_layer": diagnosis.primary_layer,
             "summary": diagnosis.summary,
             "task_id": diagnosis.task_id,
+            "meta": diagnosis.meta or {},
             "hypotheses": [
                 {
                     "layer": item.layer,
@@ -322,11 +420,18 @@ def _view(session, row: CapsuleRecord) -> dict:
         "status": row.status,
         "tenant_id": row.tenant_id,
         "scenario": row.scenario,
+        "title": row.manifest["scenario"]["title"] or row.scenario,
+        "parameter": row.manifest["scenario"]["parameter"],
         "parameter_value": row.parameter_value,
         "seed": row.seed,
         "backend": row.backend,
         "result": row.result,
+        "investigation": body.get("agent", {}).get("meta", {}).get("investigation"),
         "diagnoses": body,
+        "experiments": {
+            item.name: {"claim": EXPERIMENTS[item.name][1], "status": item.status, "evidence": item.evidence, "decided_by": item.decided_by}
+            for item in session.query(ExperimentRecord).filter(ExperimentRecord.capsule_key == row.capsule_key).order_by(ExperimentRecord.id)
+        },
     }
 
 
@@ -340,4 +445,10 @@ def _summary(session, row: CapsuleRecord) -> dict:
         "seed": row.seed,
         "backend": row.backend,
         "primary_layer": {source: item["primary_layer"] for source, item in view["diagnoses"].items()},
+        "title": view["title"],
+        "parameter": view["parameter"],
+        "verdicts": {mode: (row.result.get(mode) or {}).get("verdict") for mode in ("local", "sil")},
+        "simulators": {mode: (row.result.get(mode) or {}).get("simulator") for mode in ("local", "sil")},
+        "sil_simulator": (view["experiments"].get("sil_simulator_local") or {}).get("status"),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
     }

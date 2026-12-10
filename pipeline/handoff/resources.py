@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol
 
 from handoff.db import DbAudit, init_db, make_engine, make_session_factory
@@ -78,6 +79,24 @@ class MemoryObjectStore:
 
     def exists(self, key: str) -> bool:
         return key in self.objects
+
+
+class FileObjectStore:
+    """A folder, for one person on one laptop."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def put_bytes(self, key: str, data: bytes, content_type: str) -> None:
+        path = self.root / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def get_bytes(self, key: str) -> bytes:
+        return (self.root / key).read_bytes()
+
+    def exists(self, key: str) -> bool:
+        return (self.root / key).is_file()
 
 
 class S3ObjectStore:

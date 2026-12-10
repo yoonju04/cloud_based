@@ -153,7 +153,7 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
   return (
     <div className="desk">
       <header className="desk-head">
-        <div className="crumbs"><Link href="/">Inbox</Link> <span className="crumb-sep">/</span> {doc.failure_context.scenario_id}</div>
+        <div className="crumbs"><Link href="/legacy">Inbox</Link> <span className="crumb-sep">/</span> {doc.failure_context.scenario_id}</div>
         <div className="title-row">
           <h1>{doc.failure_context.scenario_id}</h1>
           <span className="chip fail">FAIL</span>

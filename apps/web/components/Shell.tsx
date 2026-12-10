@@ -32,27 +32,33 @@ export function Shell({ role, crumbs, children }: Props) {
     else if (account && role && account.role !== role) router.replace(HOME[account.role]);
   }, [account, role, router]);
 
+  const [closed, setClosed] = useNavClosed();
+
   if (!account || (role && account.role !== role)) return <div className="sim" />;
 
+  const item = (ico: string, label: string) => <><span className="s-ico" aria-hidden>{ico}</span><span className="lbl">{label}</span></>;
   return (
-    <div className="sim">
+    <div className={`sim${closed ? " nav-closed" : ""}`}>
       <aside className="s-nav">
-        <div className="s-brand"><b>dSPACE</b> SIMPHERA</div>
-        <div className="s-project">▤ NewEra-ADS</div>
+        <div className="s-brand"><b>dSPACE</b><span className="lbl"> SIMPHERA</span></div>
+        <div className="s-project" title="NewEra-ADS">{item("▤", "NewEra-ADS")}</div>
         <div className="s-group">Prepare</div>
-        <span className="s-item off"><span className="s-ico">◳</span>Vehicles</span>
-        <span className="s-item off"><span className="s-ico">◎</span>Scenarios</span>
-        <span className="s-item off"><span className="s-ico">⚙</span>SUTs</span>
+        <span className="s-item off" title="Vehicles">{item("◳", "Vehicles")}</span>
+        <span className="s-item off" title="Scenarios">{item("◎", "Scenarios")}</span>
+        <span className="s-item off" title="SUTs">{item("⚙", "SUTs")}</span>
         <div className="s-group">Simulate</div>
-        <span className="s-item off"><span className="s-ico">▷</span>Simulations</span>
+        <span className="s-item off" title="Simulations">{item("▷", "Simulations")}</span>
         <div className="s-group">Validate</div>
-        <span className="s-item off"><span className="s-ico">▭</span>Suites</span>
+        <span className="s-item off" title="Suites">{item("▭", "Suites")}</span>
         {account.role === "test"
-          ? <Link className="s-item on" href="/runs"><span className="s-ico">☰</span>Runs</Link>
-          : <Link className="s-item on" href="/inbox"><span className="s-ico">⇄</span>Failure handoff<span className="new">New</span></Link>}
+          ? <Link className="s-item on" href="/runs" title="Runs">{item("☰", "Runs")}</Link>
+          : <Link className="s-item on" href="/inbox" title="Failure handoff">{item("⇄", "Failure handoff")}<span className="new">New</span></Link>}
       </aside>
       <div className="s-main">
         <header className="s-top">
+          <button className="s-btn ghost s-navtoggle" aria-label={closed ? "메뉴 펼치기" : "메뉴 접기"} aria-expanded={!closed} onClick={() => setClosed(!closed)}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+          </button>
           <div className="s-crumbs">{crumbs}</div>
           <span className="s-spacer" />
           <Bell account={account} />
@@ -63,6 +69,14 @@ export function Shell({ role, crumbs, children }: Props) {
       </div>
     </div>
   );
+}
+
+/** The SIMPHERA menu folds to an icon rail; the choice is kept for the next page. */
+function useNavClosed(): [boolean, (closed: boolean) => void] {
+  const [closed, setState] = useState(false);
+  useEffect(() => { setState(window.localStorage.getItem("sim.navClosed") === "1"); }, []);
+  const set = (value: boolean) => { setState(value); window.localStorage.setItem("sim.navClosed", value ? "1" : "0"); };
+  return [closed, set];
 }
 
 function Bell({ account }: { account: Account }) {

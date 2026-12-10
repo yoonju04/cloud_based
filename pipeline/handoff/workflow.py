@@ -249,6 +249,38 @@ def list_audit(services: Services, key: str, tenant: str) -> list[dict]:
         ]
 
 
+# Audit steps a person has to see. The screen turns these into notifications.
+EVENT_STEPS = ("PersistHypotheses", "Approval", "SilSimulatorResult")
+
+
+def list_events(services: Services, tenant: str, *, after: int = 0, limit: int = 50) -> list[dict]:
+    """Steps that hand the case to the other team, newest first. The stand-in for NotifyCollaborators."""
+    from handoff.db import AuditRecord
+
+    with _session(services, tenant) as session:
+        rows = (
+            session.query(AuditRecord, CapsuleRecord.scenario, CapsuleRecord.parameter_value, CapsuleRecord.seed)
+            .join(CapsuleRecord, CapsuleRecord.capsule_key == AuditRecord.capsule_key)
+            .filter(AuditRecord.tenant_id == tenant, AuditRecord.tool_name.in_(EVENT_STEPS), AuditRecord.id > after)
+            .order_by(AuditRecord.id.desc())
+            .limit(limit)
+            .all()
+        )
+        return [
+            {
+                "id": row.id,
+                "capsule_key": row.capsule_key,
+                "step": row.tool_name,
+                "reason": row.reason,
+                "scenario": scenario,
+                "parameter_value": value,
+                "seed": seed,
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+            }
+            for row, scenario, value, seed in rows
+        ]
+
+
 def _accept(row: CapsuleRecord, status: str) -> dict:
     return {"capsule_key": row.capsule_key, "idempotency_key": row.idempotency_key, "status": status}
 
@@ -413,4 +445,10 @@ def _summary(session, row: CapsuleRecord) -> dict:
         "seed": row.seed,
         "backend": row.backend,
         "primary_layer": {source: item["primary_layer"] for source, item in view["diagnoses"].items()},
+        "title": view["title"],
+        "parameter": view["parameter"],
+        "verdicts": {mode: (row.result.get(mode) or {}).get("verdict") for mode in ("local", "sil")},
+        "simulators": {mode: (row.result.get(mode) or {}).get("simulator") for mode in ("local", "sil")},
+        "sil_simulator": (view["experiments"].get("sil_simulator_local") or {}).get("status"),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
     }

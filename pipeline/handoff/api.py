@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
+from handoff.convert import capsule_from_sil_run
 from handoff.evidence import csv_to_ticks
 from handoff.models import Capsule, Manifest, PairedResult
 from handoff.resources import Services, Settings, build_services
 from handoff.report import markdown
-from handoff.workflow import MissingCapsule, NotWaiting, RejectedCapsule, add_result, decide, get_capsule, list_audit, list_capsules, submit
+from handoff.workflow import MissingCapsule, NotWaiting, RejectedCapsule, add_result, decide, get_capsule, list_audit, list_capsules, list_events, submit
 
 
 class IngestBody(BaseModel):
@@ -20,6 +23,16 @@ class IngestBody(BaseModel):
     result: PairedResult
     local_csv: str
     sil_csv: str
+
+
+# Where the SIMPHERA stand-in finds SIL runs. Each JSON file is one run, named by its file stem.
+SIMPHERA_RUNS = Path(os.environ.get("HANDOFF_SIMPHERA_DIR") or Path(__file__).resolve().parents[2] / "sil-failure-platform" / "fidelity" / "records")
+
+
+def simphera_runs() -> dict[str, Path]:
+    if not SIMPHERA_RUNS.is_dir():
+        return {}
+    return {path.stem: path for path in sorted(SIMPHERA_RUNS.glob("*.json"))}
 
 
 class DecisionBody(BaseModel):
@@ -70,6 +83,34 @@ def create_app(services: Services) -> FastAPI:
     def audit(capsule_key: str, x_tenant: str | None = Header(default=None)) -> dict:
         tenant = x_tenant or services.settings.tenant
         return {"capsule_key": capsule_key, "entries": list_audit(services, capsule_key, tenant)}
+
+    @app.get("/v1/events")
+    def events(after: int = 0, x_tenant: str | None = Header(default=None)) -> dict:
+        """What the notification bell reads. NotifyCollaborators (Slack, Jira) would send the same rows."""
+        return {"events": list_events(services, x_tenant or services.settings.tenant, after=after)}
+
+    @app.get("/v1/integrations/simphera/runs")
+    def simphera_index() -> dict:
+        """SIL runs the SIMPHERA stand-in can hand over. A folder of run JSON, not SIMPHERA itself."""
+        runs = []
+        for run_id, path in simphera_runs().items():
+            record = json.loads(path.read_text(encoding="utf-8"))
+            runs.append({"run_id": run_id, "scenario": record.get("scenario"), "simulator": record.get("simulator"),
+                         "verdict": record.get("verdict"), "seed": record.get("seed")})
+        return {"source": str(SIMPHERA_RUNS), "runs": runs}
+
+    @app.post("/v1/integrations/simphera/runs/{run_id}")
+    def simphera_pull(run_id: str, x_tenant: str | None = Header(default=None)):
+        """A SIL run that ended arrives alone. The developer's simulator makes its local run, then it is ingested."""
+        path = simphera_runs().get(run_id)
+        if path is None:
+            raise HTTPException(status_code=404, detail="no such SIL run")
+        try:
+            capsule = capsule_from_sil_run(path, tenant_id=x_tenant or services.settings.tenant)
+            accepted = submit(services, capsule)
+        except (RejectedCapsule, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return JSONResponse(accepted, status_code=202 if accepted["status"] == "queued" else 200)
 
     @app.get("/v1/capsules/{capsule_key}/handoff", response_class=PlainTextResponse)
     def handoff(capsule_key: str, x_tenant: str | None = Header(default=None)) -> str:

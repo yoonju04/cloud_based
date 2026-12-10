@@ -1,7 +1,8 @@
 """Commands: convert fidelity outputs, ingest one capsule, print an eval report.
 
 `investigate`, `decide`, `result`, and `handoff` do the whole case on one laptop
-without Docker. They keep it in `var/` (or HANDOFF_VAR_DIR).
+without Docker. They keep it in `var/` (or HANDOFF_VAR_DIR). `serve` runs the API
+and the worker in one process on the same `var/`, for the screen.
 """
 
 from __future__ import annotations
@@ -57,6 +58,9 @@ def main(argv: list[str] | None = None) -> int:
     back.add_argument("file", type=Path)
     page = sub.add_parser("handoff", help="print the handoff page")
     page.add_argument("capsule_key")
+    serve = sub.add_parser("serve", help="the API and the worker in one process, on this laptop's var/")
+    serve.add_argument("--port", type=int, default=8088)
+    serve.add_argument("--provider", choices=("mock", "bedrock", "openai"), default=None)
 
     args = parser.parse_args(argv)
     if args.command == "convert":
@@ -67,6 +71,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "ingest":
         return _ingest(args.folder, args.api, args.timeout)
+    if args.command == "serve":
+        return _serve(args.port, args.provider)
     if args.command != "eval":
         return _on_this_laptop(args)
     try:
@@ -123,6 +129,34 @@ def _on_this_laptop(args) -> int:
         print(exc)
         return 1
     print(markdown(view))
+    return 0
+
+
+def _serve(port: int, provider: str | None) -> int:
+    """API Gateway, EventBridge, SQS, and the worker in one process. The queue is in memory, the case in var/."""
+    import threading
+
+    import uvicorn
+
+    from handoff.api import create_app
+    from handoff.workflow import process_one
+
+    services = _laptop(provider)
+    stop = threading.Event()
+
+    def work() -> None:
+        while not stop.is_set():
+            try:
+                if not process_one(services):
+                    stop.wait(0.3)
+            except Exception as exc:  # keep serving; the capsule row says failed after three attempts
+                print(f"worker: {type(exc).__name__}: {exc}")
+
+    threading.Thread(target=work, name="worker", daemon=True).start()
+    try:
+        uvicorn.run(create_app(services), host="127.0.0.1", port=port)
+    finally:
+        stop.set()
     return 0
 
 

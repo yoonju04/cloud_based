@@ -89,6 +89,25 @@ The sample diagnosis is `control`. Both modes see the other car at t=0 and reque
 
 The hidden-stopped-car capsules are `perception`: SIL does not see the stopped car until the lead moves. Brake lag is a second hypothesis, not the primary one. Cases where both modes pass are `none`. The 8 m cut-in, where both collide, is `shared`.
 
+## The screen
+
+`apps/web` reaches this API through `/v1` (`HANDOFF_API_TARGET`, default `http://127.0.0.1:8088`). One process runs the API and the worker on `var/`, without Docker:
+
+```bash
+cd pipeline
+python -m handoff.cli serve --port 8088
+cd ../apps/web && npm run dev
+```
+
+Open <http://127.0.0.1:3000> and sign in with a demo account. There is no password; the account picks the screen and the name written on an approval. 정윤주 (테스트팀) lands on **Runs**, 전수빈 (개발팀) on **Failure handoff**.
+
+1. Runs → **캡슐로 받기** on a SIL run. This is the SIMPHERA stand-in: `POST /v1/integrations/simphera/runs/{run_id}` reads a run JSON from `sil-failure-platform/fidelity/records` (`HANDOFF_SIMPHERA_DIR`), the developer's simulator makes the local run, and the capsule is ingested.
+2. The worker investigates. When it stores the result, the developer's bell shows **새 인계 카드** (`GET /v1/events`, the audit steps `PersistHypotheses`, `Approval`, `SilSimulatorResult`).
+3. The developer approves the run on the test team's simulator. The test team's bell shows the request with the command to run.
+4. The test team uploads the run JSON. The conclusion is made again and the developer's bell shows **재실행 결과**.
+
+The earlier screens, on `backend/`, are at `/legacy`.
+
 ## Run one case on a laptop, without Docker
 
 ```bash

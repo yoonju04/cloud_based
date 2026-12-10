@@ -1,0 +1,98 @@
+{
+  "local": {
+    "brake_request_s": 2.75,
+    "collision": false,
+    "contact_s": null,
+    "contact_speed_mps": null,
+    "first_seen_s": {
+      "Other": 0.0
+    },
+    "min_gap_m": 4.572,
+    "mode": "local",
+    "notes": {
+      "grip_goal": 9.12,
+      "grip_tests_friction_fast_slow": [
+        [
+          1.2301,
+          9.15,
+          9.11
+        ]
+      ],
+      "mass_kg": 1696.0,
+      "tire_friction": 1.2301,
+      "wheels_before_torque_friction_radius": [
+        [
+          800.0,
+          3.5,
+          35.5
+        ],
+        [
+          800.0,
+          3.5,
+          35.5
+        ],
+        [
+          800.0,
+          3.5,
+          35.5
+        ],
+        [
+          800.0,
+          3.5,
+          35.5
+        ]
+      ]
+    },
+    "phantom_brake": false,
+    "simulator": "carla (Carla/Maps/Town04_Opt)",
+    "verdict": "PASS"
+  },
+  "sil": {
+    "brake_request_s": 2.8,
+    "collision": true,
+    "contact_s": 4.6,
+    "contact_speed_mps": 2.682,
+    "first_seen_s": {
+      "Other": 0.1
+    },
+    "min_gap_m": -0.043,
+    "mode": "sil",
+    "notes": {
+      "grip_goal": 7.85,
+      "grip_tests_friction_fast_slow": [
+        [
+          0.9885,
+          7.93,
+          7.9
+        ]
+      ],
+      "mass_kg": 1696.0,
+      "tire_friction": 0.9885,
+      "wheels_before_torque_friction_radius": [
+        [
+          800.0,
+          3.5,
+          35.5
+        ],
+        [
+          800.0,
+          3.5,
+          35.5
+        ],
+        [
+          800.0,
+          3.5,
+          35.5
+        ],
+        [
+          800.0,
+          3.5,
+          35.5
+        ]
+      ]
+    },
+    "phantom_brake": false,
+    "simulator": "carla (Carla/Maps/Town04_Opt)",
+    "verdict": "FAIL"
+  }
+}

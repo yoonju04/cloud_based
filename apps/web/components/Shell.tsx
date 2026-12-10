@@ -1,0 +1,138 @@
+"use client";
+
+import type { ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { HOME, lastSeen, markSeen, signOut, useAccount, type Account, type Role } from "../lib/account";
+import { call, caseName, formatTime, type HandoffEvent } from "../lib/handoff";
+
+// Which handoff steps each team has to hear about.
+const FOR: Record<Role, HandoffEvent["step"][]> = { dev: ["PersistHypotheses", "SilSimulatorResult"], test: ["Approval"] };
+
+function describe(event: HandoffEvent): { title: string; detail: string } {
+  const name = caseName(event);
+  if (event.step === "PersistHypotheses") return { title: "새 인계 카드가 왔어요", detail: `${name} · 조사 에이전트가 진단을 마쳤어요` };
+  if (event.step === "SilSimulatorResult") return { title: "재실행 결과가 올라왔어요", detail: `${name} · ${event.reason}` };
+  const [who, answer] = event.reason.split(": ");
+  return answer === "approved"
+    ? { title: "SIL 재실행 요청이 왔어요", detail: `${name} · ${who}님이 승인했어요` }
+    : { title: "재실행하지 않기로 했어요", detail: `${name} · ${who}님이 거절했어요` };
+}
+
+// `role` limits the page to one team. Without it both teams open it (the case page), each with its own actions.
+type Props = { role?: Role; crumbs: ReactNode; children: (account: Account) => ReactNode };
+
+export function Shell({ role, crumbs, children }: Props) {
+  const router = useRouter();
+  const account = useAccount();
+
+  useEffect(() => {
+    if (account === null) router.replace("/");
+    else if (account && role && account.role !== role) router.replace(HOME[account.role]);
+  }, [account, role, router]);
+
+  if (!account || (role && account.role !== role)) return <div className="sim" />;
+
+  return (
+    <div className="sim">
+      <aside className="s-nav">
+        <div className="s-brand"><b>dSPACE</b> SIMPHERA</div>
+        <div className="s-project">▤ NewEra-ADS</div>
+        <div className="s-group">Prepare</div>
+        <span className="s-item off"><span className="s-ico">◳</span>Vehicles</span>
+        <span className="s-item off"><span className="s-ico">◎</span>Scenarios</span>
+        <span className="s-item off"><span className="s-ico">⚙</span>SUTs</span>
+        <div className="s-group">Simulate</div>
+        <span className="s-item off"><span className="s-ico">▷</span>Simulations</span>
+        <div className="s-group">Validate</div>
+        <span className="s-item off"><span className="s-ico">▭</span>Suites</span>
+        {account.role === "test"
+          ? <Link className="s-item on" href="/runs"><span className="s-ico">☰</span>Runs</Link>
+          : <Link className="s-item on" href="/inbox"><span className="s-ico">⇄</span>Failure handoff<span className="new">New</span></Link>}
+      </aside>
+      <div className="s-main">
+        <header className="s-top">
+          <div className="s-crumbs">{crumbs}</div>
+          <span className="s-spacer" />
+          <Bell account={account} />
+          <span className="s-who">{account.name}<span className="s-team">{account.team}</span></span>
+          <button className="s-btn ghost small" onClick={() => { signOut(); router.replace("/"); }}>로그아웃</button>
+        </header>
+        <div className="s-body">{children(account)}</div>
+      </div>
+    </div>
+  );
+}
+
+function Bell({ account }: { account: Account }) {
+  const [events, setEvents] = useState<HandoffEvent[]>([]);
+  const [seen, setSeen] = useState(0);
+  const [open, setOpen] = useState(false);
+  const [toast, setToast] = useState<HandoffEvent | null>(null);
+  const newest = useRef<number | null>(null);
+
+  useEffect(() => {
+    setSeen(lastSeen(account));
+    let alive = true;
+    const load = () =>
+      call<{ events: HandoffEvent[] }>("/v1/events")
+        .then(({ events: all }) => {
+          if (!alive) return;
+          const mine = all.filter((e) => FOR[account.role].includes(e.step));
+          const top = mine[0]?.id ?? 0;
+          if (newest.current !== null && top > newest.current) setToast(mine[0]); // arrived while this page was open
+          newest.current = Math.max(newest.current ?? 0, top);
+          setEvents(mine);
+        })
+        .catch(() => undefined);
+    load();
+    const timer = window.setInterval(load, 3000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [account]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const unread = events.filter((e) => e.id > seen).length;
+  const toggle = () => {
+    if (!open && events[0]) { markSeen(account, events[0].id); }
+    setOpen(!open);
+    if (open) setSeen(lastSeen(account));
+  };
+
+  return (
+    <div className="s-bell">
+      <button className="s-btn ghost" aria-label="알림" onClick={toggle}>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+          <path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+        </svg>
+        {unread > 0 && <span className="badge">{unread}</span>}
+      </button>
+      {open && (
+        <div className="s-panel">
+          <div className="head">알림</div>
+          {events.length === 0 && <div className="s-noti muted">새 알림이 없어요</div>}
+          {events.slice(0, 8).map((event) => {
+            const text = describe(event);
+            return (
+              <Link key={event.id} className={`s-noti ${event.id > seen ? "unread" : ""}`} href={`/cases/${event.capsule_key}`} onClick={() => setOpen(false)}>
+                <div>{text.title}</div>
+                <div className="faint">{text.detail} · {formatTime(event.created_at)}</div>
+              </Link>
+            );
+          })}
+        </div>
+      )}
+      {toast && (
+        <Link className="s-toast" href={`/cases/${toast.capsule_key}`} onClick={() => setToast(null)}>
+          <div style={{ fontWeight: 500 }}>{describe(toast).title}</div>
+          <div style={{ opacity: 0.85 }}>{describe(toast).detail}</div>
+        </Link>
+      )}
+    </div>
+  );
+}

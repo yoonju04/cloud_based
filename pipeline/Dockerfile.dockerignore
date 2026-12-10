@@ -1,0 +1,9 @@
+*
+!pipeline/requirements.txt
+!pipeline/handoff
+!pipeline/schema
+!pipeline/fixtures
+!sil-failure-platform/fidelity
+!sil-failure-platform/autonomy
+!sil-failure-platform/adapters
+**/__pycache__

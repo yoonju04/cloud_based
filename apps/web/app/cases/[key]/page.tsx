@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { Shell } from "../../../components/Shell";
@@ -10,21 +10,53 @@ import {
   type AuditEntry, type CapsuleView, type RunResult,
 } from "../../../lib/handoff";
 
-const STEPS: [string, string][] = [
-  ["수집", "SIMPHERA → EventBridge"],
-  ["조사 에이전트", "Step Functions"],
-  ["개발팀 인계", "인계 카드"],
-  ["재실행 승인", "개발팀"],
-  ["SIL 재실행", "테스트팀"],
-  ["결론", "실험으로만"],
-];
+type StepState = "done" | "now" | "todo" | "skip";
+type Step = { label: string; owner: string; state: StepState; when: string | null; note: string; mine: boolean };
 
-function currentStep(view: CapsuleView): number {
-  if (view.status !== "diagnosed") return 1;
-  const sim = view.experiments.sil_simulator_local?.status;
-  if (sim === "waiting_for_approval") return 3;
-  if (sim === "waiting_for_result") return 4;
-  return STEPS.length; // all done
+const LOG = -1; // the audit log, chosen from under the timeline
+
+/** The six stages of a case, read from the capsule and the orchestrator's audit steps. */
+function buildSteps(view: CapsuleView, audit: AuditEntry[], account: Account): Step[] {
+  const at = (step: string) => audit.filter((a) => a.actor === "orchestrator" && a.tool_name === step).at(-1)?.created_at ?? null;
+  const diagnosed = view.status === "diagnosed";
+  const failed = view.status === "failed";
+  const sim = view.experiments.sil_simulator_local;
+  const asked = !!sim?.decided_by || sim?.status === "waiting_for_approval";
+  const conclusion = view.diagnoses.experiments;
+  const runs = conclusion?.meta?.simulations;
+  const verdict = sim ? EXPERIMENT_STATUS[sim.status]?.label ?? sim.status : "";
+
+  const approval: Step = !diagnosed
+    ? { label: "재실행 승인", owner: "개발팀", state: "todo", when: null, note: "필요하면 개발팀이 정해요", mine: false }
+    : !asked
+      ? { label: "재실행 승인", owner: "개발팀", state: "skip", when: null, note: "필요 없음 · 같은 시뮬레이터에서 이미 실행됨", mine: false }
+      : sim!.status === "waiting_for_approval"
+        ? { label: "재실행 승인", owner: "개발팀", state: "now", when: null, note: "개발팀이 정하는 중", mine: account.role === "dev" }
+        : { label: "재실행 승인", owner: "개발팀", state: "done", when: at("Approval"), note: `${sim!.decided_by} · ${sim!.status === "declined" ? "안 함" : "승인"}`, mine: false };
+
+  const rerun: Step = !diagnosed || sim?.status === "waiting_for_approval"
+    ? { label: "SIL 재실행", owner: "테스트팀", state: "todo", when: null, note: "승인되면 테스트팀이 돌려요", mine: false }
+    : !asked || sim!.status === "declined"
+      ? { label: "SIL 재실행", owner: "테스트팀", state: "skip", when: null, note: "하지 않음", mine: false }
+      : sim!.status === "waiting_for_result"
+        ? { label: "SIL 재실행", owner: "테스트팀", state: "now", when: null, note: "테스트팀이 실행 중", mine: account.role === "test" }
+        : { label: "SIL 재실행", owner: "테스트팀", state: "done", when: at("SilSimulatorResult"), note: `결과 올라옴 · ${verdict}`, mine: false };
+
+  const open = approval.state === "now" || rerun.state === "now";
+  return [
+    { label: "수집", owner: "SIMPHERA", state: "done", when: at("CheckIdempotency"), note: `SIL ${view.result.sil.verdict ?? "-"} · ${view.result.sil.simulator.split(" ")[0]}`, mine: false },
+    diagnosed
+      ? { label: "조사 에이전트", owner: "테스트팀 에이전트", state: "done", when: at("RunExperiments"), note: runs != null ? `${runs}번 시뮬레이션` : "실험 끝", mine: false }
+      : { label: "조사 에이전트", owner: "테스트팀 에이전트", state: "now", when: null, note: failed ? "조사 실패" : "증거 모으고 실험하는 중", mine: false },
+    diagnosed
+      ? { label: "개발팀 인계", owner: "개발팀", state: "done", when: at("PersistHypotheses"), note: "개발팀에 알림", mine: false }
+      : { label: "개발팀 인계", owner: "개발팀", state: "todo", when: null, note: "조사가 끝나면 넘어가요", mine: false },
+    approval,
+    rerun,
+    diagnosed && !open
+      ? { label: "결론", owner: "실험 결과", state: "done", when: null, note: LAYER[conclusion?.primary_layer ?? ""] ?? "-", mine: false }
+      : { label: "결론", owner: "실험 결과", state: "todo", when: null, note: "실험 결과로만 정해져요", mine: false },
+  ];
 }
 
 export default function CasePage() {
@@ -44,6 +76,7 @@ function Case({ id, account }: { id: string; account: Account }) {
   const [view, setView] = useState<CapsuleView | null>(null);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [picked, setPicked] = useState<number | null>(null); // null follows the current step
 
   const load = useCallback(() => {
     call<CapsuleView>(`/v1/capsules/${id}`).then(setView).catch((e: Error) => setError(e.message));
@@ -60,8 +93,11 @@ function Case({ id, account }: { id: string; account: Account }) {
   if (!view) return <p className="muted">불러오는 중…</p>;
 
   const s = stage(view);
-  const now = currentStep(view);
-  const conclusion = view.diagnoses.experiments;
+  const steps = buildSteps(view, audit, account);
+  const current = Math.max(0, steps.findIndex((x) => x.state === "now"));
+  const now = steps.some((x) => x.state === "now") ? current : steps.length - 1;
+  const shown = picked ?? now;
+  const done = () => { setPicked(null); load(); };
 
   return (
     <>
@@ -69,94 +105,194 @@ function Case({ id, account }: { id: string; account: Account }) {
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 4 }}>
         <h1>{view.title}</h1>
         <span className={`s-pill ${s.tone}`}>{s.label}</span>
+        <span className="s-spacer" />
+        <button className={`s-btn small${shown === LOG ? " primary" : ""}`} onClick={() => setPicked(shown === LOG ? null : LOG)}>전체 기록</button>
       </div>
-      <p className="faint mono" style={{ margin: "0 0 14px" }}>{caseName(view)} · {view.capsule_key}</p>
+      <p className="faint mono" style={{ margin: "0 0 18px" }}>{caseName(view)} · {view.capsule_key}</p>
 
-      <div className="s-steps">
-        {STEPS.map(([label, sub], i) => (
-          <div key={label} className={`s-step ${i < now ? "done" : i === now ? "now" : ""}`}>{label}<small>{sub}</small></div>
-        ))}
+      <div className="s-case">
+        <ol className="s-hs" aria-label="진행 단계">
+          {steps.map((step, i) => (
+            <li key={step.label} className={step.state}>
+              <button
+                className={`s-hs-step ${step.state}${shown === i ? " sel" : ""}`}
+                aria-current={step.state === "now" ? "step" : undefined}
+                onClick={() => setPicked(i)}
+              >
+                <span className="dot" aria-hidden />
+                <span className="nm">{step.label}</span>
+                <span className="sub">{step.state === "now" ? "지금" : step.when ? formatTime(step.when) : step.state === "skip" ? "건너뜀" : step.owner}</span>
+                {step.mine && <span className="s-pill accent mine">내 차례</span>}
+              </button>
+            </li>
+          ))}
+        </ol>
+
+        <section className="s-card s-detail">
+          <Detail index={shown} step={steps[shown]} view={view} audit={audit} account={account} onDone={done} />
+        </section>
       </div>
+    </>
+  );
+}
 
-      <Action view={view} account={account} onDone={load} />
-
-      <div className="s-grid2">
-        <div className="s-card flush">
-          <div className="head"><h2>실행 결과</h2></div>
-          <table className="s-table">
-            <thead><tr><th>실행</th><th>결과</th><th>제동 요청</th></tr></thead>
-            <tbody>
-              <ResultRow label="로컬" run={view.result.local} />
-              <ResultRow label="SIL" run={view.result.sil} />
-            </tbody>
-          </table>
-        </div>
-        <div className="s-card">
-          <h2>실험 결론</h2>
-          {conclusion ? (
-            <>
-              <div style={{ fontSize: 18, fontWeight: 500, marginBottom: 6 }}>{LAYER[conclusion.primary_layer] ?? conclusion.primary_layer}</div>
-              <p className="muted" style={{ margin: 0 }}>{conclusion.summary}</p>
-              <p className="faint" style={{ margin: "10px 0 0" }}>근본 원인(root cause)은 비워 두었어요. 개발자가 정해요.</p>
-            </>
-          ) : <p className="muted">조사 에이전트가 아직 실험 중이에요.</p>}
-        </div>
+function Head({ step, children }: { step?: Step; children?: ReactNode }) {
+  return (
+    <div className="s-detail-head">
+      <div>
+        <h2>{step ? step.label : "전체 기록"}</h2>
+        <p className="faint" style={{ margin: 0 }}>{step ? `${step.owner}${step.when ? ` · ${formatTime(step.when)}` : ""} · ${step.note}` : "감사 로그 · Step Functions 상태 이름"}</p>
       </div>
+      {children}
+    </div>
+  );
+}
 
-      {view.investigation && (
-        <div className="s-card">
-          <h2>테스트팀 조사 에이전트가 넘긴 추측</h2>
-          <p className="faint" style={{ marginTop: -4 }}>실험 전에 쓴 추측이라 결론에는 쓰지 않아요.</p>
-          {view.investigation.suspicions.map((item, i) => {
-            const result = view.experiments[item.experiment];
-            const tag = result ? EXPERIMENT_STATUS[result.status] : undefined;
-            return (
-              <div key={i} style={{ borderTop: "1px solid var(--s-line)", padding: "10px 0" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
-                  <span className="muted">{i + 1}. 확인할 실험: {result?.claim ?? item.experiment}</span>
-                  {tag && <span className={`s-pill ${tag.tone}`}>{tag.label}</span>}
-                </div>
-                <div className="s-pre">{item.claim}</div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+function Detail({ index, step, view, audit, account, onDone }: {
+  index: number; step?: Step; view: CapsuleView; audit: AuditEntry[]; account: Account; onDone: () => void;
+}) {
+  const conclusion = view.diagnoses.experiments;
+  const sim = view.experiments.sil_simulator_local;
 
-      <div className="s-card flush">
-        <div className="head"><h2>실험</h2><span className="faint">{String(conclusion?.meta?.simulations ?? "-")}번 시뮬레이션 · {String(conclusion?.meta?.simulator ?? "")}</span></div>
-        <table className="s-table">
-          <thead><tr><th>확인한 문장</th><th>영역</th><th>판정</th></tr></thead>
-          <tbody>
-            {Object.entries(view.experiments).map(([name, item]) => {
-              const tag = EXPERIMENT_STATUS[item.status] ?? { label: item.status, tone: "neutral" as const };
-              return (
-                <tr key={name}>
-                  <td>{item.claim}{item.decided_by && <div className="faint">결정: {item.decided_by}</div>}</td>
-                  <td className="muted">{LAYER[layerOf(name)] ?? "-"}</td>
-                  <td><span className={`s-pill ${tag.tone}`}>{tag.label}</span></td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-
-      <div className="s-card flush">
-        <div className="head"><h2>기록</h2><span className="faint">감사 로그 · Step Functions 상태 이름</span></div>
+  if (index === LOG) {
+    return (
+      <>
+        <Head />
         <table className="s-table">
           <tbody>
             {audit.filter((a) => a.actor === "orchestrator").map((a) => (
               <tr key={a.id}>
-                <td className="faint" style={{ width: 120 }}>{formatTime(a.created_at)}</td>
-                <td className="mono" style={{ width: 190 }}>{a.tool_name}</td>
+                <td className="faint" style={{ width: 110 }}>{formatTime(a.created_at)}</td>
+                <td className="mono" style={{ width: 170 }}>{a.tool_name}</td>
                 <td className="muted">{a.reason}</td>
               </tr>
             ))}
           </tbody>
         </table>
-      </div>
+      </>
+    );
+  }
+  if (!step) return null;
+  const tag = step.state === "skip" ? <span className="s-pill neutral">건너뜀</span> : step.state === "now" ? <span className="s-pill accent">진행 중</span> : null;
+
+  if (index === 0) {
+    return (
+      <>
+        <Head step={step}>{tag}</Head>
+        <p className="muted" style={{ marginTop: 0 }}>SIMPHERA에서 끝난 SIL 런이 로컬 런과 결과가 달라서 캡슐로 묶여 들어왔어요.</p>
+        <table className="s-table boxed">
+          <thead><tr><th>실행</th><th>결과</th><th>제동 요청</th></tr></thead>
+          <tbody>
+            <ResultRow label="로컬" run={view.result.local} />
+            <ResultRow label="SIL" run={view.result.sil} />
+          </tbody>
+        </table>
+      </>
+    );
+  }
+
+  if (index === 1) {
+    if (view.status !== "diagnosed") {
+      return (
+        <>
+          <Head step={step}>{tag}</Head>
+          <div className={`s-callout ${view.status === "failed" ? "" : "accent"}`}>
+            {view.status === "failed" ? "조사 에이전트가 실패했어요. 기록에서 마지막 단계를 확인해 주세요." : "조사 에이전트가 증거를 모으고 실험하는 중이에요. 끝나면 개발팀에 알림이 가요."}
+          </div>
+        </>
+      );
+    }
+    return (
+      <>
+        <Head step={step}><span className="faint">{String(conclusion?.meta?.simulations ?? "-")}번 시뮬레이션 · {String(conclusion?.meta?.simulator ?? "")}</span></Head>
+        {view.investigation && (
+          <>
+            <h3 className="s-sub">실험 전에 세운 추측</h3>
+            <p className="faint" style={{ margin: "-4px 0 4px" }}>추측이라 결론에는 쓰지 않아요.</p>
+            {view.investigation.suspicions.map((item, i) => {
+              const result = view.experiments[item.experiment];
+              const t = result ? EXPERIMENT_STATUS[result.status] : undefined;
+              return (
+                <div key={i} style={{ padding: "8px 0" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
+                    <span className="muted">{i + 1}. 확인할 실험: {result?.claim ?? item.experiment}</span>
+                    {t && <span className={`s-pill ${t.tone}`}>{t.label}</span>}
+                  </div>
+                  <div className="s-pre">{item.claim}</div>
+                </div>
+              );
+            })}
+          </>
+        )}
+        <h3 className="s-sub">실험</h3>
+        <table className="s-table boxed">
+          <thead><tr><th>확인한 문장</th><th>영역</th><th>판정</th></tr></thead>
+          <tbody>
+            {Object.entries(view.experiments).map(([name, item]) => {
+              const t = EXPERIMENT_STATUS[item.status] ?? { label: item.status, tone: "neutral" as const };
+              return (
+                <tr key={name}>
+                  <td>{item.claim}{item.decided_by && <div className="faint">결정: {item.decided_by}</div>}</td>
+                  <td className="muted">{LAYER[layerOf(name)] ?? "-"}</td>
+                  <td><span className={`s-pill ${t.tone}`}>{t.label}</span></td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </>
+    );
+  }
+
+  if (index === 2) {
+    return (
+      <>
+        <Head step={step}>{tag}</Head>
+        {step.state === "todo" ? <p className="muted">조사가 끝나면 개발팀 인박스에 카드가 올라가고 알림이 가요.</p> : (
+          <>
+            <p className="muted" style={{ marginTop: 0 }}>조사가 끝나 개발팀 인박스에 이 카드가 올라갔어요.</p>
+            <Conclusion view={view} />
+          </>
+        )}
+      </>
+    );
+  }
+
+  if (index === 3 || index === 4) {
+    return (
+      <>
+        <Head step={step}>{tag}</Head>
+        {step.state === "now" ? <Action view={view} account={account} onDone={onDone} />
+          : step.state === "skip" ? <p className="muted">{index === 3 ? "캡슐에 이미 같은 시뮬레이터 실행이 있어서 사람에게 묻지 않았어요." : "재실행하지 않기로 해서 건너뛰었어요."}</p>
+          : step.state === "todo" ? <p className="muted">{step.note}.</p>
+          : index === 3 ? (
+            <dl className="s-dl">
+              <dt>결정</dt><dd>{sim?.decided_by} · {sim?.status === "declined" ? "재실행 안 함" : "승인하고 테스트팀에 요청"}</dd>
+              <dt>요청 내용</dt><dd>{sim?.claim}</dd>
+            </dl>
+          ) : <Action view={view} account={account} onDone={onDone} />}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <Head step={step}>{tag}</Head>
+      {step.state === "todo" ? <p className="muted">진행 중인 단계가 끝나면 실험 결과로만 결론이 정해져요.</p> : <Conclusion view={view} />}
     </>
+  );
+}
+
+function Conclusion({ view }: { view: CapsuleView }) {
+  const conclusion = view.diagnoses.experiments;
+  if (!conclusion) return <p className="muted">조사 에이전트가 아직 실험 중이에요.</p>;
+  return (
+    <div className="s-callout accent">
+      <div className="faint">실험 결론</div>
+      <div style={{ fontSize: 18, fontWeight: 500, margin: "2px 0 6px" }}>{LAYER[conclusion.primary_layer] ?? conclusion.primary_layer}</div>
+      <p className="muted" style={{ margin: 0 }}>{conclusion.summary}</p>
+      <p className="faint" style={{ margin: "10px 0 0" }}>근본 원인(root cause)은 비워 두었어요. 개발자가 정해요.</p>
+    </div>
   );
 }
 

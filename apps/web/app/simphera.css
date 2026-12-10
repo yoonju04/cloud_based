@@ -1,16 +1,18 @@
-/* Failure-handoff screens. Light, in the look of SIMPHERA, so the feature reads as part of it. */
+/* Failure-handoff screens, in dSPACE's own look (dspace.com: Open Sans, #004494 blue, #15213B navy, #575756 text),
+   so the feature reads as part of SIMPHERA. */
+@import url("https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600&display=swap");
 .sim {
-  --s-ink: #1d2733;
-  --s-muted: #5b6573;
-  --s-faint: #8a93a0;
-  --s-line: #e3e7ec;
-  --s-bg: #f5f7fa;
+  --s-ink: #3c3c3b;
+  --s-muted: #575756;
+  --s-faint: #8c8c8b;
+  --s-line: #dcdcdc;
+  --s-bg: #f0f0f0;
   --s-card: #ffffff;
-  --s-nav: #0b3b6e;
-  --s-nav-on: #1863b0;
-  --s-nav-ink: #c5dbf2;
-  --s-accent: #1863b0;
-  --s-accent-bg: #e7f0fa;
+  --s-nav: #15213b;
+  --s-nav-on: #004494;
+  --s-nav-ink: #c9d3e3;
+  --s-accent: #004494;
+  --s-accent-bg: #e6eef7;
   --s-success: #217346;
   --s-success-bg: #e6f4ec;
   --s-warning: #8a5a00;
@@ -22,9 +24,10 @@
   display: grid; grid-template-columns: 220px minmax(0, 1fr);
   min-height: 100vh; background: var(--s-bg); color: var(--s-ink);
   font-size: 14px; line-height: 1.5;
+  font-family: "Open Sans", "Segoe UI", "Malgun Gothic", sans-serif;
 }
-.sim h1 { font-size: 22px; font-weight: 500; color: var(--s-ink); margin: 0; }
-.sim h2 { font-size: 15px; font-weight: 500; color: var(--s-ink); margin: 0 0 10px; }
+.sim h1 { font-size: 24px; font-weight: 600; color: var(--s-accent); margin: 0; }
+.sim h2 { font-size: 15px; font-weight: 600; color: var(--s-ink); margin: 0 0 10px; }
 .sim .mono { font-family: var(--mono); font-size: 12.5px; }
 .sim .muted { color: var(--s-muted); }
 .sim .faint { color: var(--s-faint); font-size: 12.5px; }
@@ -33,12 +36,20 @@
 .s-brand { color: #fff; font-size: 19px; padding: 0 20px 22px; letter-spacing: 0.01em; }
 .s-brand b { font-weight: 600; }
 .s-project { display: flex; gap: 10px; align-items: center; color: #fff; padding: 0 20px 18px; font-size: 13.5px; }
-.s-group { font-size: 12px; color: #8fb6de; padding: 14px 20px 6px; }
+.s-group { font-size: 11.5px; color: #7d93b8; text-transform: uppercase; letter-spacing: 0.06em; padding: 14px 20px 6px; }
 .s-item { display: flex; align-items: center; gap: 10px; padding: 9px 20px; color: var(--s-nav-ink); text-decoration: none; font-size: 13.5px; }
 .s-item.off { opacity: 0.55; cursor: default; }
-.s-item.on { background: var(--s-nav-on); color: #fff; }
+.s-item.on { background: var(--s-nav-on); color: #fff; box-shadow: inset 3px 0 0 #307abf; }
 .s-item .new { margin-left: auto; font-size: 10.5px; background: #e7f0fa; color: var(--s-nav); border-radius: 4px; padding: 0 6px; }
-.s-ico { width: 16px; text-align: center; }
+.s-ico { width: 16px; text-align: center; flex: none; }
+.s-nav { overflow: hidden; white-space: nowrap; }
+.s-navtoggle { padding: 6px 8px; margin-left: -10px; color: var(--s-muted); }
+.sim.nav-closed { grid-template-columns: 56px minmax(0, 1fr); }
+.nav-closed .s-brand { padding: 0 0 22px; text-align: center; font-size: 13px; }
+.nav-closed .s-item, .nav-closed .s-project { justify-content: center; padding-left: 0; padding-right: 0; }
+.nav-closed .lbl, .nav-closed .s-item .new { display: none; }
+.nav-closed .s-group { font-size: 0; padding: 8px 14px; }
+.nav-closed .s-group::before { content: ""; display: block; height: 1px; background: rgba(255,255,255,0.15); }
 
 .s-main { min-width: 0; display: flex; flex-direction: column; }
 .s-top { display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 28px; background: var(--s-card); border-bottom: 1px solid var(--s-line); }
@@ -49,15 +60,15 @@
 .s-team { font-size: 11.5px; padding: 1px 8px; border-radius: 10px; background: var(--s-accent-bg); color: var(--s-accent); }
 .s-body { padding: 26px 28px 40px; max-width: 1180px; width: 100%; }
 
-.s-btn { border: 1px solid #c9d1db; background: #fff; color: var(--s-ink); border-radius: 4px; padding: 7px 14px; font-size: 13px; cursor: pointer; }
+.s-btn { border: 1px solid #c8c8c8; background: #fff; color: var(--s-ink); border-radius: 5px; font-family: inherit; padding: 7px 14px; font-size: 13px; cursor: pointer; }
 .s-btn:hover { background: #f2f5f8; }
 .s-btn:disabled { opacity: 0.55; cursor: default; }
 .s-btn.primary { background: var(--s-accent); border-color: var(--s-accent); color: #fff; }
-.s-btn.primary:hover { background: #12528f; }
+.s-btn.primary:hover { background: #307abf; border-color: #307abf; }
 .s-btn.ghost { border-color: transparent; background: transparent; }
 .s-btn.small { padding: 4px 10px; font-size: 12.5px; }
 
-.s-card { background: var(--s-card); border: 1px solid var(--s-line); border-radius: 6px; padding: 18px 20px; margin-bottom: 16px; }
+.s-card { background: var(--s-card); border: 1px solid var(--s-line); border-radius: 5px; padding: 18px 20px; margin-bottom: 16px; }
 .s-card.flush { padding: 0; }
 .s-card .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--s-line); }
 .s-card .head h2 { margin: 0; }
@@ -80,11 +91,32 @@
 .s-pill.danger { background: var(--s-danger-bg); color: var(--s-danger); }
 .s-pill.neutral { background: var(--s-neutral-bg); color: var(--s-neutral); }
 
-.s-steps { display: flex; gap: 6px; margin: 4px 0 18px; }
-.s-step { flex: 1; font-size: 12.5px; padding: 8px 10px; border-radius: 4px; background: var(--s-neutral-bg); color: var(--s-faint); }
-.s-step small { display: block; font-size: 11px; color: var(--s-faint); }
-.s-step.done { background: var(--s-success-bg); color: var(--s-success); }
-.s-step.now { background: var(--s-accent-bg); color: var(--s-accent); font-weight: 500; }
+.s-case { display: flex; flex-direction: column; gap: 14px; }
+.s-hs { list-style: none; margin: 0; padding: 14px 8px 10px; display: flex; background: var(--s-card); border: 1px solid var(--s-line); border-radius: 6px; }
+.s-hs li { flex: 1; position: relative; min-width: 0; }
+.s-hs li:not(:last-child)::after { content: ""; position: absolute; top: 15px; left: calc(50% + 12px); right: calc(-50% + 12px); height: 2px; background: var(--s-line); z-index: 2; pointer-events: none; }
+.s-hs li.done:not(:last-child)::after { background: var(--s-success); }
+.s-hs-step { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 100%; border: 0; background: transparent; font: inherit; color: var(--s-ink); padding: 6px 4px 8px; border-radius: 6px; cursor: pointer; }
+.s-hs-step:hover { background: #f2f5f8; }
+.s-hs-step.sel { background: var(--s-accent-bg); }
+.s-hs-step .dot { width: 18px; height: 18px; border-radius: 50%; box-sizing: border-box; background: #fff; border: 2px solid #c3cad3; margin-bottom: 4px; position: relative; z-index: 1; }
+.s-hs-step.done .dot { background: var(--s-success); border-color: var(--s-success); }
+.s-hs-step.now .dot { border: 5px solid var(--s-accent); }
+.s-hs-step.skip .dot { border-style: dashed; }
+.s-hs-step .nm { font-size: 13.5px; font-weight: 600; text-align: center; }
+.s-hs-step.now .nm { color: var(--s-accent); }
+.s-hs-step.todo .nm, .s-hs-step.skip .nm { color: var(--s-faint); }
+.s-hs-step .sub { font-size: 11.5px; color: var(--s-faint); }
+.s-hs-step .mine { font-size: 11px; margin-top: 2px; }
+.s-detail { min-height: 360px; margin-bottom: 0; }
+.s-detail-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--s-line); }
+.s-detail-head h2 { margin: 0 0 2px; font-size: 17px; }
+.s-detail .s-callout { margin-bottom: 0; }
+.s-sub { font-size: 13.5px; font-weight: 500; margin: 18px 0 6px; }
+.s-table.boxed { border: 1px solid var(--s-line); border-radius: 6px; border-collapse: separate; border-spacing: 0; overflow: hidden; }
+.s-dl { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 8px 12px; margin: 0; }
+.s-dl dt { color: var(--s-muted); }
+.s-dl dd { margin: 0; }
 
 .s-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .s-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
@@ -114,5 +146,11 @@
 @media (max-width: 1100px) {
   .s-grid2 { grid-template-columns: minmax(0, 1fr); }
   .sim { grid-template-columns: 180px minmax(0, 1fr); }
+  .sim.nav-closed { grid-template-columns: 56px minmax(0, 1fr); }
+  .sim:not(.nav-closed) .s-brand { font-size: 16px; }
   .s-body { padding: 20px 18px 32px; }
+}
+@media (max-width: 760px) {
+  .s-hs { overflow-x: auto; }
+  .s-hs li { min-width: 92px; }
 }

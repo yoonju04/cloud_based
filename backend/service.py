@@ -20,21 +20,79 @@ from p1_investigation.diagnosis import DiagnosisOrchestrator
 from p1_investigation.policy import PRESIGN_TTL_SECONDS, PolicyInput, catalog_from_document, evaluate
 from p1_investigation.reproduction import reproduce
 from p2_verification.handoff import assemble_card
-from p2_verification.runner import LocalKinematicRunner
+from p2_verification.runner import EsminiRunner, LocalKinematicRunner
 from p3_enterprise.ports import LogOnlyNotifier
+from sim_stack import esmini_aeb
 from sim_stack.aeb import generate_log
 
 
 class InvestigationService:
-    def __init__(self, session_factory, store):
+    def __init__(self, session_factory, store, esmini_home: str | None = None):
         self.Session = session_factory
         self.store = store
-        self.runner = LocalKinematicRunner()
+        self.esmini = esmini_aeb.esmini_home(esmini_home)
+        self.runner = EsminiRunner(str(self.esmini)) if self.esmini else LocalKinematicRunner()
         self.notifier = LogOnlyNotifier()
 
     def ingest_fixture(self, *, tenant_id: str, project_id: str, actor: str) -> dict:
-        log = generate_log()
-        return self._tx(lambda session: self._ingest(session, log, tenant_id, project_id, actor))
+        if self.esmini is None:
+            log = generate_log()
+            return self._tx(lambda session: self._ingest(session, log, tenant_id, project_id, actor))
+        # The SIL side: the same scenario, headless, as the cloud job would run it.
+        log = esmini_aeb.run_isolated(planning="buggy", home=self.esmini)
+        source = {
+            "kind": "esmini",
+            "simulator": log.manifest["simulator"],
+            "sample": False,
+            "label": "SIL 실행 (esmini 헤드리스, 클라우드 잡 대역)",
+        }
+        scenario = {
+            "format": log.manifest["scenario_format"],
+            "file": log.manifest["scenario_file"],
+            "road": log.manifest["road_file"],
+            "xosc": esmini_aeb.scenario_xosc(cut_in_distance_m=log.manifest["cut_in_distance_m"]),
+        }
+        return self._tx(lambda session: self._ingest(session, log, tenant_id, project_id, actor, source=source, scenario=scenario))
+
+    def open_viewer(self, capsule_id: str, *, planning: str, actor: str) -> dict:
+        if self.esmini is None:
+            raise PlatformError("esmini_missing", "이 머신에 esmini가 없다. ESMINI_HOME을 두고 API를 다시 띄운다.", 409)
+
+        def _timing(session):
+            from backend import timing_flow
+
+            capsule = self._capsule(session, capsule_id)
+            document = self._revision(session, capsule).document
+            if document.get("source", {}).get("kind") != "timing":
+                return None
+            out = timing_flow.open_viewer(self, document, planning)
+            self._audit(session, capsule.id, actor, "OpenViewer", out)
+            return {"opened": True, **out}
+
+        opened = self._tx(_timing)
+        if opened is not None:
+            return opened
+        if planning not in esmini_aeb.PLANNING:
+            raise PlatformError("bad_planning", "planning은 buggy 또는 reference", 400)
+
+        def _open(session):
+            capsule = self._capsule(session, capsule_id)
+            pid = esmini_aeb.open_viewer(planning=planning, home=self.esmini)
+            self._audit(session, capsule.id, actor, "OpenViewer", {"planning": planning, "pid": pid})
+            return {"opened": True, "planning": planning, "pid": pid,
+                    "command": f"py -m sim_stack.esmini_aeb --play --planning {planning}"}
+
+        return self._tx(_open)
+
+    def ingest_cloud_sil(self, *, tenant_id: str, project_id: str, actor: str) -> dict:
+        from backend import timing_flow
+
+        def _ingest(session):
+            capsule = timing_flow.ingest(self, session, tenant_id=tenant_id, project_id=project_id, actor=actor, now=_now())
+            session.flush()
+            return self._detail(session, capsule)
+
+        return self._tx(_ingest)
 
     def ingest_carla(self, *, tenant_id: str, project_id: str, actor: str) -> dict:
         return self._tx(lambda session: self._ingest_carla(session, tenant_id, project_id, actor))
@@ -110,7 +168,8 @@ class InvestigationService:
             lambda session: self._confirm(session, capsule_id, hypothesis_id, acknowledge, actor)
         )
 
-    def _ingest(self, session, log, tenant_id: str, project_id: str, actor: str) -> dict:
+    def _ingest(self, session, log, tenant_id: str, project_id: str, actor: str,
+                source: dict | None = None, scenario: dict | None = None) -> dict:
         capsule_id = str(uuid.uuid4())
         owner = "sil-team"
         raw_key = raw_log_key(tenant_id, capsule_id)
@@ -127,6 +186,10 @@ class InvestigationService:
             duration_s=log.duration_s,
         )
         document = package.document
+        if source is not None:
+            document["source"] = source
+        if scenario is not None:
+            document["scenario"] = scenario
         document["artifact_uris"] = {
             "raw_log": self.store.uri(raw_key),
             "capsule": self.store.uri(object_key),
@@ -250,20 +313,78 @@ class InvestigationService:
         session.flush()
         return self._detail(session, capsule)
 
+    def _reproduce_carla(self, session, capsule, revision, actor: str) -> dict:
+        from carla_capture.extract import default_run_dir
+        from p1_investigation.carla_reproduction import CarlaReproductionAgent
+
+        failure = float(revision.document["failure_context"]["failure_time_s"])
+        report = CarlaReproductionAgent(self.esmini).run(default_run_dir(), failure_time_s=failure)
+        labels = {"reproduced": "재현됨", "reproduced_shifted": "시점 차이", "not_reproduced": "재현 안 됨", "blocked": "입력 부족"}
+        result = {
+            "summary": report.summary,
+            "variability": labels[report.verdict],
+            "implementation": report.implementation,
+            "agent": "reproduction_agent",
+            "reproduction_verdict": report.verdict,
+            "comparison": report.comparison,
+            "steps": [{"tool": s.tool, "summary": s.summary} for s in report.steps],
+            "gaps": report.gaps,
+        }
+        row = session.query(Experiment).filter_by(capsule_id=capsule.id, dedupe_key="repro:carla-esmini").one_or_none()
+        status = "blocked" if report.verdict == "blocked" else "succeeded"
+        verdict = None if report.verdict in ("blocked", "not_reproduced") else "fail"
+        if row is None:
+            session.add(Experiment(
+                id=str(uuid.uuid4()), capsule_id=capsule.id, hypothesis_id=None, parent_experiment_id=None,
+                snapshot_id=self._snapshot_id(session, revision), dedupe_key="repro:carla-esmini",
+                name="esmini-closed-loop-rerun", mode="open_loop",
+                changeset={"simulator": "esmini", "stack": "vendored MPC→LQR", "fault": "as recorded"},
+                execution_status=status, verdict=verdict, approval_status="not_required", task_token=None,
+                result=result, phase="P1", created_at=_now(),
+            ))
+        else:
+            row.execution_status, row.verdict, row.result = status, verdict, result
+        capsule.flow_state = "Reproduce"
+        self._audit(session, capsule.id, actor, "Reproduce", {"agent": "reproduction_agent", "verdict": report.verdict})
+        for request in report.requests:
+            self._request_a2a(session, capsule.id, {
+                **request, "actor": actor, "actor_roles": ["evidence:read"], "tenant_id": capsule.tenant_id,
+            })
+        session.flush()
+        return self._detail(session, capsule)
+
     def _reproduce(self, session, capsule_id: str, actor: str) -> dict:
         capsule = self._capsule(session, capsule_id)
         revision = self._revision(session, capsule)
+        if revision.document.get("source", {}).get("kind") == "timing":
+            from backend import timing_flow
+
+            timing_flow.reproduce(self, session, capsule, revision, actor)
+            session.flush()
+            return self._detail(session, capsule)
         if revision.document.get("source", {}).get("kind") == "carla":
-            raise PlatformError(
-                "carla_rerun",
-                "이 캡슐의 재실행은 CARLA가 있는 PC에서 run_capture.py로 한다. 종료 코드만으로는 실패가 안 보인다.",
-                409,
-            )
+            if self.esmini is None:
+                raise PlatformError(
+                    "carla_rerun",
+                    "이 머신에 esmini가 없다. ESMINI_HOME을 두면 재현 에이전트가 esmini에서 다시 돌린다.",
+                    409,
+                )
+            return self._reproduce_carla(session, capsule, revision, actor)
         remote = self.store.get_json(revision.s3_key)
+        replay, implementation = None, "deterministic-stand-in"
+        if revision.document.get("source", {}).get("kind") == "esmini" and self.esmini is not None:
+            home = self.esmini
+
+            def replay():
+                return esmini_aeb.run_isolated(planning="buggy", home=home).failure_time_s
+
+            implementation = f"{self.runner.implementation} closed-loop (로컬)"
         report = reproduce(
             revision.document,
             stored_signals_sha256=revision.document["signals_sha256"],
             object_sha256=canonical_hash(remote["signals"]),
+            replay=replay,
+            implementation=implementation,
         )
         existing = (
             session.query(Experiment)
@@ -316,6 +437,12 @@ class InvestigationService:
         capsule = self._capsule(session, capsule_id)
         revision = self._revision(session, capsule)
         if revision.document.get("source", {}).get("kind") == "carla":
+            return self._detail(session, capsule)
+        if revision.document.get("source", {}).get("kind") == "timing":
+            from backend import timing_flow
+
+            timing_flow.diagnose(self, session, capsule, revision, actor)
+            session.flush()
             return self._detail(session, capsule)
         report = DiagnosisOrchestrator().run(revision.document)
         if report.root_cause is not None:
@@ -494,6 +621,9 @@ class InvestigationService:
                 },
             )
             document = package.document
+            for key in ("source", "scenario"):
+                if key in previous.document:
+                    document[key] = previous.document[key]
             object_key = capsule_object_key(capsule.tenant_id, capsule.id, next_revision)
             document["artifact_uris"] = {
                 "raw_log": self.store.uri(capsule.raw_log_key),
@@ -568,7 +698,8 @@ class InvestigationService:
         experiment.approval_status = "approved"
         experiment.result = {**(experiment.result or {}), "approved_by": actor}
         hypothesis = session.get(Hypothesis, experiment.hypothesis_id) if experiment.hypothesis_id else None
-        if hypothesis is not None:
+        # Two experiments can test one hypothesis; once supported it stays supported.
+        if hypothesis is not None and hypothesis.state in ("proposed", "inconclusive"):
             assert_transition(hypothesis.state, "testing")
             hypothesis.state = "testing"
             hypothesis.updated_at = _now()
@@ -586,7 +717,11 @@ class InvestigationService:
                 "GPU 재실행은 개발자 승인(task token) 전에는 시작하지 않는다",
                 409,
             )
-        if experiment.execution_status != "succeeded":
+        if experiment.execution_status != "succeeded" and (experiment.changeset or {}).get("kind") == "timing":
+            from backend import timing_flow
+
+            timing_flow.run_experiment(self, session, capsule, experiment, actor)
+        elif experiment.execution_status != "succeeded":
             outcome = self.runner.run(experiment.changeset)
             experiment.execution_status = outcome["execution_status"]
             experiment.verdict = outcome["verdict"]
@@ -625,6 +760,10 @@ class InvestigationService:
         card = assemble_card(document=revision.document, hypotheses=hypotheses, experiments=experiments)
         if revision.document.get("source", {}).get("kind") == "carla":
             card = {**card, **_carla_handoff_sections(revision.document)}
+        if revision.document.get("source", {}).get("kind") == "timing":
+            from backend import timing_flow
+
+            card = {**card, **timing_flow.handoff_sections(revision.document, experiments)}
         receipts = [
             self.notifier.send(channel, {"capsule_id": capsule.id, "to_team": card["to_team"]})
             for channel in ("jira", "slack")
@@ -867,7 +1006,7 @@ def _carla_handoff_sections(document: dict) -> dict:
     world_map = document.get("map") or {}
     actors = document.get("actors") or {}
     return {
-        "to_team": "Planning Team",
+        "to_team": "개발팀",
         "supported_hypothesis": {
             "state": planning["state"],
             "state_label": planning["state_label"],

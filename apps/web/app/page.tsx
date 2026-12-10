@@ -1,76 +1,40 @@
 "use client";
 
-import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { api } from "../lib/api";
-import type { CapsuleSummary } from "../lib/types";
+import { ACCOUNTS, HOME, signIn, useAccount } from "../lib/account";
 
-export default function HomePage() {
+const WHAT = {
+  test: "SIL에서 난 실패를 확인하고, 개발팀이 요청한 재실행을 돌려요",
+  dev: "인계된 실패의 진단을 보고, 재실행을 승인하고, 원인을 정해요",
+};
+
+export default function SignIn() {
   const router = useRouter();
-  const [capsules, setCapsules] = useState<CapsuleSummary[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  async function reload() {
-    const data = await api<{ capsules: CapsuleSummary[] }>("/api/v1/capsules");
-    setCapsules(data.capsules);
-  }
+  const account = useAccount();
 
   useEffect(() => {
-    reload().catch((err: Error) => setError(err.message));
-  }, []);
-
-  async function createCapsule() {
-    setBusy(true);
-    setError(null);
-    try {
-      const created = await api<{ capsule: CapsuleSummary }>("/api/v1/demo/carla-run", {
-        method: "POST",
-        body: JSON.stringify({ tenant_id: "demo", project_id: "aeb" }),
-      });
-      router.push(`/capsules/${created.capsule.id}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "캡슐을 만들지 못했다");
-      setBusy(false);
-    }
-  }
+    if (account) router.replace(HOME[account.role]);
+  }, [account, router]);
 
   return (
-    <div className="grid">
-      <section>
-        <h1>실패를 넘기는 자리에서 조사가 시작된다</h1>
-        <p className="lead muted">
-          샘플은 SIL_HACKATHON의 실제 CARLA 런이다. Town10에서 MPC 조향에 drift가 실렸고,
-          프로세스는 예외 없이 끝났지만 t=41.05초에 LQR로 인계됐다. 전방 화면은 그 런의 카메라다.
+    <div className="sim s-login">
+      <div className="s-login-box">
+        <p className="faint" style={{ margin: 0 }}>dSPACE SIMPHERA · Failure handoff</p>
+        <h1 style={{ marginTop: 6 }}>로그인</h1>
+        <p className="muted" style={{ margin: "6px 0 0" }}>
+          데모용 계정이에요. 실제로는 회사 계정(SSO)의 팀 정보로 화면이 정해져요.
         </p>
-        <div className="row">
-          <button className="btn primary" data-testid="create-capsule" onClick={createCapsule} disabled={busy}>
-            {busy ? "만드는 중…" : "CARLA 런으로 캡슐 만들기"}
-          </button>
+        <div className="s-roles">
+          {ACCOUNTS.map((a) => (
+            <button key={a.id} className="s-role" data-testid={`sign-in-${a.id}`} onClick={() => { signIn(a); router.push(HOME[a.role]); }}>
+              <span className="s-team">{a.team}</span>
+              <b>{a.name}</b>
+              <span className="muted" style={{ fontSize: 13 }}>{WHAT[a.role]}</span>
+            </button>
+          ))}
         </div>
-        {error && <p className="error">{error}</p>}
-      </section>
-      <section className="grid stats">
-        <article className="card"><div className="k muted">P0</div><strong>증거 캡슐</strong><p className="small">역추적·그래프·S3 저장</p></article>
-        <article className="card"><div className="k muted">P1</div><strong>재현·진단</strong><p className="small">결정적 에이전트, A2A revision</p></article>
-        <article className="card"><div className="k muted">P2</div><strong>비교 실험</strong><p className="small">승인 토큰, 로컬 스텁</p></article>
-        <article className="card"><div className="k muted">P3</div><strong>기업 연동</strong><p className="small">SIMPHERA·Jira는 501</p></article>
-      </section>
-      <section className="list">
-        <h2>캡슐</h2>
-        {capsules.length === 0 && <p className="muted">아직 없다. 위의 버튼이 합성 실패 로그로 첫 캡슐을 만든다.</p>}
-        {capsules.map((capsule) => (
-          <Link key={capsule.id} href={`/capsules/${capsule.id}`} className="card capsule-link">
-            <div className="split">
-              <strong>{capsule.requirement_id} · {capsule.scenario_id}</strong>
-              <span className="chip null">rev {capsule.current_revision}</span>
-            </div>
-            <div className="small">{capsule.observed_behavior}</div>
-            <div className="small">근본 원인 {capsule.root_cause ? capsule.root_cause : "미확정"} · {capsule.flow_state}</div>
-          </Link>
-        ))}
-      </section>
+      </div>
     </div>
   );
 }

@@ -4,6 +4,8 @@
 
 This tree is a separate project from the repository-root handoff demo. Install and run it from `sil-failure-platform/`.
 
+> 시뮬레이션 수준 차이로 로컬 PASS, SIL FAIL이 나는 시나리오 두 개는 [`fidelity/`](fidelity/README.md)에 있다.
+
 ## 무엇을 보여주는가
 
 한 차선, 직진. 에고와 선행차 모두 16.67 m/s (60 km/h), 초기 간격 32 m. t=2.0 s에 선행차가 -6.5 m/s²로 정지할 때까지 감속한다. 판단은 상대속도가 음수일 때 `TTC = distance / (-relative_velocity)`와 제동거리 백업으로 비상제동을 걸고, 목표 가속도는 -7.5 m/s²다. 제어는 그 가속도를 추종하는 종방향 PID다.
@@ -18,7 +20,9 @@ This tree is a separate project from the repository-root handoff demo. Install a
 
 결론 문장: *not a Planning logic bug, but stale input consumption due to Perception overrun*. `root_cause`는 사람이 확인하기 전까지 `null`이다.
 
-이 가상머신(4코어)의 프로브는 백그라운드 8프로세스에서 인지 p95 23.1 ms, 최대 27.2 ms, data_age 최대 50 ms였다. 25 ms 마감을 한 번은 넘겼지만, 승격 조건(p95 ≥ 150 ms 그리고 data_age ≥ 120 ms)에는 못 미친다. 그래서 데모는 **`workload-contention+guaranteed-min-overrun`** 으로 올라갔다. 프로세스는 여전히 분리되어 있고 `workload_generator`도 켜져 있다. 하한은 그 위에 얹은 CPU 바쁜 대기이다. 그 조건이 만족되면 하한 없이 `workload-contention`만 쓴다. 250 ms로도 충돌이 없으면 한 번 더 350 ms로 올린다.
+이 가상머신(4코어)의 프로브는 백그라운드 8프로세스에서 인지 p95 23.1 ms, 최대 27.2 ms, data_age 최대 50 ms였다. 25 ms 마감을 한 번은 넘겼지만, 승격 조건(p95 ≥ 150 ms 그리고 data_age ≥ 120 ms)에는 못 미친다. 22코어 Windows PC에서도 같다. 그래서 데모는 **`workload-contention+guaranteed-min-overrun`** 으로 올라갔다. 프로세스는 여전히 분리되어 있고 `workload_generator`도 켜져 있다. 250 ms 하한은 클라우드 노드에서 잰 값이 아니다. 자연 부하만으로 인지가 밀리지 않을 때 그 밀림을 대신 넣는 CPU 바쁜 대기다. 실제 클라우드 노드에서 p95가 조건을 넘으면 하한 없이 `workload-contention`만 쓴다. 250 ms로도 충돌이 없으면 한 번 더 350 ms로 올린다.
+
+프로세스 사이 시각은 `time.perf_counter()`다. Windows의 `time.monotonic()`은 15.625 ms 단위라 지연이 그 격자에 붙는다. `perf_counter`는 Windows에서 QPC이고 프로세스 사이에 공통이다.
 
 ## 왜 월드 틱과 인지를 떼는가
 
@@ -47,7 +51,7 @@ background workloads ─────────► steal CPU from perception on
 | 경로 | 역할 |
 | --- | --- |
 | `autonomy/` | `ObjectState` / `PlanningInput` / `PlanningOutput`, 인지·판단·제어. 로컬과 SIL이 같은 함수를 쓴다 |
-| `adapters/` | `SimulatorAdapter`. esmini(ctypes 닫힌 루프 또는 기구학 폴백), CARLA 동기 틱, 캡슐 타임라인 |
+| `adapters/` | `SimulatorAdapter`. esmini는 라이브러리가 있으면 자차 위치를 쓰고 선행차를 `SE_GetObjectState`로 읽는다. 없으면 같은 `.xosc` 파라미터의 기구학. 캡슐 리플레이와 반사실 실행도 라이브러리가 있으면 esmini로 돈다. CARLA 동기 틱, 캡슐 타임라인 |
 | `runtime/` | 시뮬 시계, 최신값 메일박스, 프로세스 스케줄러 |
 | `telemetry/` | 실행 한 줄의 스키마와 JSONL/Parquet 기록 |
 | `evaluation/` | 시나리오 러너, CPU 부하, 충돌·TTC 오라클. 제품 코드가 여기를 보지 않는다 |
@@ -95,9 +99,6 @@ python -m sil_platform.cli run-sil --backend kinematic --min-overrun-ms 250 --wo
 
 ## Windows: CARLA 0.9.15 와 esmini
 
-**esmini 닫힌 루프.** `ESMINI_LIB_PATH`가 esminiLib(v3.12.x)를 가리키면 선행차는 `aeb_deceleration.xosc`의 스토리보드가 움직이고(`$BrakeTime`에 `$LeadDecel`로 정지), 에고는 esmini `ExternalController` 아래에서 스택이 움직인다. 매 틱 어댑터가 에고 위치·속도를 esmini에 보고하고(`SE_ReportObjectPosXYH`), 정확히 25 ms 진행시키고(`SE_StepDT`), 선행차 상태를 읽는다(`SE_GetObjectState`). 판단이 보는 간격과 오라클의 충돌 판정이 esmini에서 나온다. 캡슐 리플레이와 반사실 실행도 같은 어댑터를 쓴다. 결과의 `simulator`가 `esmini-lib (lead from storyboard, ego external)`이면 esmini가 돈 것이고, `esmini-kinematic-fallback`이면 라이브러리 없이 1차원 계산으로 돈 것이다. esmini의 시뮬레이션 시간 조건(`> $BrakeTime`)은 한 틱(25 ms) 늦게 걸려서 1차원 계산과 선행차 정지 위치가 약 0.2 m 다르다.
-
-
 소유자 PC 기준. CARLA는 `C:\Users\omen\CARLA_0.9.15`, 저장소는 `C:\Users\omen\dev\cloud_based`. GPU는 RTX 5070. 이 저장소를 만든 리눅스 VM에는 CARLA 바이너리도 esmini 바이너리도 없어서, 아래 CARLA/esmini 경로는 코드와 문서만 맞춰 두었다. VM에서 실제로 돈 백엔드는 esmini 공유 라이브러리가 없을 때의 기구학 폴백(`esmini-kinematic-fallback`)이다.
 
 PowerShell:
@@ -111,7 +112,8 @@ python -m pip install -e ".[dev]"
 # 로컬 통과 (esmini 없으면 같은 .xosc 파라미터의 1차원 기구학)
 python -m sil_platform.cli run-local --backend esmini
 
-# esmini 공유 라이브러리 또는 CLI가 있을 때
+# esmini 3.12.1. 라이브러리가 열리면 매 틱 자차를 SE_ReportObjectRoadPos로 쓰고
+# 선행차는 SE_GetObjectState로 읽는다. 도로 좌표가 안 나오면 기구학으로 남는다.
 $env:ESMINI_LIB_PATH = "C:\path\to\esmini\bin\esminiLib.dll"
 $env:ESMINI_BIN = "C:\path\to\esmini\bin\esmini.exe"
 python -m sil_platform.cli run-local --backend esmini

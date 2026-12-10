@@ -1,0 +1,110 @@
+{
+  "manifest": {
+    "schema_version": "1.0",
+    "capsule_key": "cap_91e63d46667887af",
+    "idempotency_key": "cap_91e63d46667887af",
+    "tenant_id": "demo",
+    "scenario": {
+      "key": "cut_in",
+      "title": "끼어든 차가 급제동",
+      "title_en": "cut-in then hard brake",
+      "parameter": "gap_m",
+      "parameter_value": 16.0,
+      "event_s": 2.0
+    },
+    "seed": 0,
+    "local_seed": 0,
+    "backend": "python",
+    "simulator": "python (no simulator)",
+    "modes": [
+      "local",
+      "sil"
+    ],
+    "vehicle": {
+      "length_m": 4.5,
+      "width_m": 1.8,
+      "ego_speed_mps": 16.6667,
+      "mass_kg": null
+    },
+    "sensor": {
+      "local": {
+        "line_of_sight": false,
+        "lidar_hz": 40.0,
+        "position_noise_m": 0.0
+      },
+      "sil": {
+        "line_of_sight": true,
+        "lidar_hz": 10.0,
+        "position_noise_m": 0.1
+      }
+    },
+    "realism": {
+      "local": {
+        "name": "local",
+        "line_of_sight": false,
+        "lidar_hz": 40.0,
+        "position_noise_m": 0.0,
+        "brake_dead_time_s": 0.0,
+        "brake_jerk_mps3": null,
+        "friction_g": null
+      },
+      "sil": {
+        "name": "sil",
+        "line_of_sight": true,
+        "lidar_hz": 10.0,
+        "position_noise_m": 0.1,
+        "brake_dead_time_s": 0.15,
+        "brake_jerk_mps3": 20.0,
+        "friction_g": 0.8
+      }
+    },
+    "code_versions": {
+      "stack": "sil-failure-platform fidelity Stack (same binary for local and SIL)",
+      "fidelity_revision": "de4f2f5",
+      "converter": "handoff.convert 0.1",
+      "telemetry": "csv+parquet (mcap later)"
+    },
+    "sources": {
+      "local": "sweep_cut_in_python/16.0_local_0.json",
+      "sil": "sweep_cut_in_python/16.0_sil_0.json"
+    }
+  },
+  "result": {
+    "local": {
+      "mode": "local",
+      "verdict": "PASS",
+      "collision": false,
+      "contact_s": null,
+      "contact_speed_mps": null,
+      "min_gap_m": 7.494,
+      "brake_request_s": 2.75,
+      "phantom_brake": false,
+      "first_seen_s": {
+        "Other": 0.0
+      },
+      "simulator": "python (no simulator)",
+      "notes": {}
+    },
+    "sil": {
+      "mode": "sil",
+      "verdict": "PASS",
+      "collision": false,
+      "contact_s": null,
+      "contact_speed_mps": null,
+      "min_gap_m": 1.947,
+      "brake_request_s": 2.8,
+      "phantom_brake": false,
+      "first_seen_s": {
+        "Other": 0.0
+      },
+      "simulator": "python (no simulator)",
+      "notes": {}
+    }
+  },
+  "telemetry_files": [
+    "telemetry/local.csv",
+    "telemetry/sil.csv",
+    "telemetry/local.parquet",
+    "telemetry/sil.parquet"
+  ]
+}

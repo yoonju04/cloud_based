@@ -14,7 +14,7 @@ pytestmark = pytest.mark.skipif(esmini_library_path() is None, reason="ESMINI_LI
 
 def test_lead_follows_the_storyboard_and_ego_follows_the_stack():
     adapter = EsminiAdapter()
-    assert adapter.detail.startswith("esmini-lib")
+    assert adapter.detail == "esmini-closed-loop"
     state = adapter.reset(initial_state(adapter.params))
     plant = state
     for _ in range(240):
@@ -30,5 +30,5 @@ def test_lead_follows_the_storyboard_and_ego_follows_the_stack():
 def test_logical_runs_on_esmini_keep_the_local_pass():
     params = EsminiAdapter().params
     bundle = run_logical(params, delay_ms=0, backend="esmini", simulator="test")
-    assert "esmini-lib" in bundle.simulator
+    assert "esmini-closed-loop" in bundle.simulator
     assert judge(bundle)["verdict"] == "PASS"

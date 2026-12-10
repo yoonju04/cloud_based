@@ -1,0 +1,425 @@
+{
+  "$defs": {
+    "CodeVersions": {
+      "properties": {
+        "stack": {
+          "title": "Stack",
+          "type": "string"
+        },
+        "fidelity_revision": {
+          "title": "Fidelity Revision",
+          "type": "string"
+        },
+        "converter": {
+          "title": "Converter",
+          "type": "string"
+        },
+        "telemetry": {
+          "default": "csv+parquet (mcap later)",
+          "title": "Telemetry",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stack",
+        "fidelity_revision",
+        "converter"
+      ],
+      "title": "CodeVersions",
+      "type": "object"
+    },
+    "Manifest": {
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "capsule_key": {
+          "title": "Capsule Key",
+          "type": "string"
+        },
+        "idempotency_key": {
+          "title": "Idempotency Key",
+          "type": "string"
+        },
+        "tenant_id": {
+          "default": "demo",
+          "title": "Tenant Id",
+          "type": "string"
+        },
+        "scenario": {
+          "$ref": "#/$defs/ScenarioInfo"
+        },
+        "seed": {
+          "title": "Seed",
+          "type": "integer"
+        },
+        "local_seed": {
+          "title": "Local Seed",
+          "type": "integer"
+        },
+        "backend": {
+          "title": "Backend",
+          "type": "string"
+        },
+        "simulator": {
+          "title": "Simulator",
+          "type": "string"
+        },
+        "modes": {
+          "items": {
+            "enum": [
+              "local",
+              "sil"
+            ],
+            "type": "string"
+          },
+          "title": "Modes",
+          "type": "array"
+        },
+        "vehicle": {
+          "$ref": "#/$defs/Vehicle"
+        },
+        "sensor": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SensorSettings"
+          },
+          "title": "Sensor",
+          "type": "object"
+        },
+        "realism": {
+          "additionalProperties": {
+            "$ref": "#/$defs/RealismSettings"
+          },
+          "title": "Realism",
+          "type": "object"
+        },
+        "code_versions": {
+          "$ref": "#/$defs/CodeVersions"
+        },
+        "sources": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Sources",
+          "type": "object"
+        }
+      },
+      "required": [
+        "capsule_key",
+        "idempotency_key",
+        "scenario",
+        "seed",
+        "local_seed",
+        "backend",
+        "simulator",
+        "vehicle",
+        "sensor",
+        "realism",
+        "code_versions",
+        "sources"
+      ],
+      "title": "Manifest",
+      "type": "object"
+    },
+    "PairedResult": {
+      "properties": {
+        "local": {
+          "$ref": "#/$defs/SideResult"
+        },
+        "sil": {
+          "$ref": "#/$defs/SideResult"
+        }
+      },
+      "required": [
+        "local",
+        "sil"
+      ],
+      "title": "PairedResult",
+      "type": "object"
+    },
+    "RealismSettings": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "line_of_sight": {
+          "default": false,
+          "title": "Line Of Sight",
+          "type": "boolean"
+        },
+        "lidar_hz": {
+          "default": 40.0,
+          "title": "Lidar Hz",
+          "type": "number"
+        },
+        "position_noise_m": {
+          "default": 0.0,
+          "title": "Position Noise M",
+          "type": "number"
+        },
+        "brake_dead_time_s": {
+          "default": 0.0,
+          "title": "Brake Dead Time S",
+          "type": "number"
+        },
+        "brake_jerk_mps3": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Brake Jerk Mps3"
+        },
+        "friction_g": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Friction G"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "RealismSettings",
+      "type": "object"
+    },
+    "ScenarioInfo": {
+      "properties": {
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "title": {
+          "default": "",
+          "title": "Title",
+          "type": "string"
+        },
+        "title_en": {
+          "default": "",
+          "title": "Title En",
+          "type": "string"
+        },
+        "parameter": {
+          "title": "Parameter",
+          "type": "string"
+        },
+        "parameter_value": {
+          "title": "Parameter Value",
+          "type": "number"
+        },
+        "event_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Event S"
+        }
+      },
+      "required": [
+        "key",
+        "parameter",
+        "parameter_value"
+      ],
+      "title": "ScenarioInfo",
+      "type": "object"
+    },
+    "SensorSettings": {
+      "properties": {
+        "line_of_sight": {
+          "title": "Line Of Sight",
+          "type": "boolean"
+        },
+        "lidar_hz": {
+          "title": "Lidar Hz",
+          "type": "number"
+        },
+        "position_noise_m": {
+          "title": "Position Noise M",
+          "type": "number"
+        }
+      },
+      "required": [
+        "line_of_sight",
+        "lidar_hz",
+        "position_noise_m"
+      ],
+      "title": "SensorSettings",
+      "type": "object"
+    },
+    "SideResult": {
+      "properties": {
+        "mode": {
+          "enum": [
+            "local",
+            "sil"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "PASS",
+            "FAIL"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        },
+        "collision": {
+          "title": "Collision",
+          "type": "boolean"
+        },
+        "contact_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Contact S"
+        },
+        "contact_speed_mps": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Contact Speed Mps"
+        },
+        "min_gap_m": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Gap M"
+        },
+        "brake_request_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Brake Request S"
+        },
+        "phantom_brake": {
+          "default": false,
+          "title": "Phantom Brake",
+          "type": "boolean"
+        },
+        "first_seen_s": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "First Seen S",
+          "type": "object"
+        },
+        "simulator": {
+          "default": "",
+          "title": "Simulator",
+          "type": "string"
+        },
+        "notes": {
+          "title": "Notes",
+          "type": "object"
+        }
+      },
+      "required": [
+        "mode",
+        "verdict",
+        "collision"
+      ],
+      "title": "SideResult",
+      "type": "object"
+    },
+    "Vehicle": {
+      "properties": {
+        "length_m": {
+          "title": "Length M",
+          "type": "number"
+        },
+        "width_m": {
+          "title": "Width M",
+          "type": "number"
+        },
+        "ego_speed_mps": {
+          "title": "Ego Speed Mps",
+          "type": "number"
+        },
+        "mass_kg": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mass Kg"
+        }
+      },
+      "required": [
+        "length_m",
+        "width_m",
+        "ego_speed_mps"
+      ],
+      "title": "Vehicle",
+      "type": "object"
+    }
+  },
+  "description": "On-disk capsule. Telemetry bytes live in the files named here.",
+  "properties": {
+    "manifest": {
+      "$ref": "#/$defs/Manifest"
+    },
+    "result": {
+      "$ref": "#/$defs/PairedResult"
+    },
+    "telemetry_files": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Telemetry Files",
+      "type": "array"
+    }
+  },
+  "required": [
+    "manifest",
+    "result"
+  ],
+  "title": "CapsuleFile",
+  "type": "object"
+}

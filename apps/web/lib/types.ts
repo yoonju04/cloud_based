@@ -42,6 +42,7 @@ export type Experiment = {
   parent_experiment_id: string | null;
   phase: string;
   hypothesis_id: string | null;
+  changeset?: Record<string, unknown>;
   result: { summary?: string; implementation?: string; note?: string; variability?: string };
 };
 
@@ -82,6 +83,7 @@ export type CapsuleView = {
     failure_time_s: number;
     observed_behavior: string;
     initial_module: string | null;
+    created_at?: string;
   };
   root_cause: string | null;
   document: {

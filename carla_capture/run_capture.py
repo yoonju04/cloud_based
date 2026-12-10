@@ -63,11 +63,15 @@ def main(argv: list[str] | None = None) -> int:
     settings.synchronous_mode = True
     settings.fixed_delta_seconds = DT
     world.apply_settings(settings)
+    # The receiving engineer replays the run in esmini without CARLA, so the
+    # road network travels with the run as OpenDRIVE.
+    (out / "map.xodr").write_text(world.get_map().to_opendrive(), encoding="utf-8")
     blueprint = world.get_blueprint_library().filter("vehicle.lincoln.mkz_2017")[0]
     spawn = world.get_map().get_spawn_points()[0]
     ego = world.spawn_actor(blueprint, spawn)
     actors = _spawn_traffic(world, spawn, n=4)
     world.tick()
+    vehicles = _vehicle_rows(ego, actors)
     geometry = vehicle_geometry(ego)
     route_x, route_y = route_from_carla_map(world.get_map(), ego.get_location(), length_m=400.0, step_m=2.0, lane_type=carla.LaneType.Driving)
     trajectory = ReferencePlanner(PlannerConfig(v_max=8.0)).plan(route_x, route_y)
@@ -80,6 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     frames = []
     ticks = []
     actor_samples = []
+    poses = []
     weather = world.get_weather()
     elapsed = 0.0
     steps = int(args.seconds / DT)
@@ -97,6 +102,7 @@ def main(argv: list[str] | None = None) -> int:
             ego.apply_control(carla.VehicleControl(throttle=throttle, steer=steer, brake=brake))
             offset = lane.lateral_offset(x, y)
             lead = _lead_distance(ego, actors)
+            poses.append(_pose_row(elapsed, ego, actors))
             ticks.append({
                 "t": round(elapsed, 3),
                 "lane_offset_m": offset,
@@ -138,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
         settings.synchronous_mode = False
         world.apply_settings(settings)
     _write_folder(out, args, ticks, frames, actor_samples, trajectory, weather)
+    _write_poses(out, vehicles, poses, geometry)
     print(f"wrote {out} ticks={len(ticks)} recorder={recorder}")
     return 0
 
@@ -211,6 +218,42 @@ def _actor_row(t, ego, actors):
     return {"t": round(t, 2), "ego": {"x": ego_loc.x, "y": ego_loc.y}, "others": rows}
 
 
+def _vehicle_rows(ego, actors) -> list[dict]:
+    rows = []
+    for role, actor in [("ego", ego), *[("other", a) for a in actors]]:
+        extent = actor.bounding_box.extent
+        rows.append({
+            "id": actor.id,
+            "role": role,
+            "type": actor.type_id,
+            "length": 2 * extent.x,
+            "width": 2 * extent.y,
+            "height": 2 * extent.z,
+        })
+    return rows
+
+
+def _pose_row(t, ego, actors) -> dict:
+    poses = {}
+    for actor in [ego, *actors]:
+        tf = actor.get_transform()
+        vel = actor.get_velocity()
+        poses[str(actor.id)] = [tf.location.x, tf.location.y, tf.location.z, tf.rotation.yaw, math.hypot(vel.x, vel.y)]
+    return {"t": round(t, 3), "poses": poses}
+
+
+def _write_poses(out, vehicles, poses, geometry) -> None:
+    (out / "poses.json").write_text(json.dumps({
+        "frame": "carla",
+        "fields": ["x", "y", "z", "yaw_deg", "speed_mps"],
+        "dt": DT,
+        "vehicles": vehicles,
+        "ego_geometry": geometry,
+        "samples": poses,
+        "note": "매 틱 모든 차량의 CARLA 월드 좌표. carla_capture.to_esmini가 esmini 시나리오로 바꾼다.",
+    }), encoding="utf-8")
+
+
 def _write_folder(out, args, ticks, frames, actor_samples, trajectory, weather) -> None:
     (out / "module_ticks.jsonl").write_text("".join(json.dumps(row) + "\n" for row in ticks), encoding="utf-8")
     (out / "camera" / "frames.json").write_text(json.dumps({"clip": None, "frames": frames}, indent=2), encoding="utf-8")
@@ -255,6 +298,8 @@ def _write_folder(out, args, ticks, frames, actor_samples, trajectory, weather) 
         "reproduction": "기록 1회",
         "finished_without_exception": True,
         "recorder": "run_137.log",
+        "seconds": args.seconds,
+        "planner_v_max": 8.0,
     }, indent=2), encoding="utf-8")
 
 

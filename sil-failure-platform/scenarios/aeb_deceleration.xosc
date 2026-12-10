@@ -28,7 +28,7 @@
         <Properties/>
       </Vehicle>
       <ObjectController>
-        <Controller name="StackUnderTest">
+        <Controller name="planning_under_test">
           <Properties>
             <Property name="esminiController" value="ExternalController"/>
           </Properties>
@@ -70,9 +70,6 @@
                 <WorldPosition x="0.0" y="0.0" z="0.0" h="0.0"/>
               </Position>
             </TeleportAction>
-          </PrivateAction>
-          <PrivateAction>
-            <ActivateControllerAction longitudinal="true" lateral="true"/>
           </PrivateAction>
         </Private>
         <Private entityRef="Lead">

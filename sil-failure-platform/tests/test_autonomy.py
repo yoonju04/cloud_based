@@ -103,6 +103,19 @@ def test_esmini_fallback_without_a_library(monkeypatch):
     monkeypatch.delenv("ESMINI_LIB_PATH", raising=False)
     adapter = EsminiAdapter()
     assert "kinematic" in adapter.detail
+    state = adapter.reset(adapter.state)
+    stepped = adapter.step(0.0, 0.025)
+    assert stepped.sim_ms == state.sim_ms + 25
+    assert adapter.esmini_steps == 0
+
+
+def test_esmini_object_state_matches_v3_12_1_fields():
+    from adapters.esmini_adapter import EsminiObjectState
+
+    names = [name for name, _ctype in EsminiObjectState._fields_]
+    assert names[:3] == ["id", "model_id", "ctrl_type"]
+    assert "s" in names and "speed" in names and "laneId" in names
+    assert names.index("s") < names.index("speed")
 
 
 def test_carla_missing_explains_how_to_recover():

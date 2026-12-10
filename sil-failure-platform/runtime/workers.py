@@ -29,7 +29,6 @@ def perception_worker(stop, state_array, out_queue, intensity: str, min_overrun_
             ego_v = float(state_array[2])
             lead_x = float(state_array[3])
             lead_v = float(state_array[4])
-        start_mono = time.monotonic()
         start_perf = time.perf_counter()
         sequence += 1
         try:
@@ -46,7 +45,6 @@ def perception_worker(stop, state_array, out_queue, intensity: str, min_overrun_
         except Exception as exc:  # pragma: no cover - surfaced to the parent queue
             out_queue.put({"kind": "perception_error", "error": repr(exc)})
             return
-        end_mono = time.monotonic()
         end_perf = time.perf_counter()
         out_queue.put(
             {
@@ -57,10 +55,10 @@ def perception_worker(stop, state_array, out_queue, intensity: str, min_overrun_
                 "simulation_time": sim_ms / 1000.0,
                 "distance": float(estimated.distance),
                 "relative_velocity": float(estimated.relative_velocity),
-                "execution_start": start_mono,
-                "execution_end": end_mono,
+                "execution_start": start_perf,
+                "execution_end": end_perf,
                 "duration_s": end_perf - start_perf,
-                "publish_time": end_mono,
+                "publish_time": end_perf,
                 "sample_ego_x": ego_x,
                 "sample_ego_v": ego_v,
                 "sample_lead_x": lead_x,

@@ -6,7 +6,18 @@ changes a single factor, so a PASS says that factor was enough.
 
 from __future__ import annotations
 
+from dataclasses import asdict
+
+from our_product.timing_budget import DEFAULT_BUDGET
+
 EXPERIMENTS = {
+    "budget-clamp": {
+        "name": "replay · 환경 지연을 ECU 예산 안으로",
+        "hypothesis": "environment_timing",
+        "changeset": {"kind": "timing", "clamp_to_budget": True},
+        "prediction": "소프트웨어의 소비 선택은 그대로 두고 환경 지연만 ECU 예산 안으로 줄이면 충돌하지 않는다",
+        "rationale": "환경 지연만 예산 안으로 줄였더니 통과: 실제 차에서는 생기지 않을 환경 조건이 실패를 만들었다.",
+    },
     "consume-latest": {
         "name": "replay · Planning이 최신 메시지 소비",
         "hypothesis": "planning_input_staleness",
@@ -27,7 +38,8 @@ EXPERIMENTS = {
 def run_experiment(key: str, capsule: dict, runner, *, simulator: str) -> dict:
     spec = EXPERIMENTS[key]
     change = spec["changeset"]
-    out = runner(simulator=simulator, timeline=capsule["execution_timeline.json"],
+    clamp = {k: v for k, v in asdict(DEFAULT_BUDGET).items() if k.endswith("_ms")} if change.get("clamp_to_budget") else None
+    out = runner(simulator=simulator, timeline=capsule["execution_timeline.json"], clamp=clamp,
                  consumption=change.get("consumption"), staleness_guard=bool(change.get("staleness_guard")))
     a = out["assertion"]
     passed = a["verdict"] == "PASS"

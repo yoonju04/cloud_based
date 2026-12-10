@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 
 from our_product import signal_analyzer as sa
+from our_product import timing_budget
 
 CONTEXT_BEFORE_S = 1.0
 CONTEXT_AFTER_S = 0.5
@@ -36,6 +37,7 @@ class EvidenceReport:
     control: dict
     findings: list[Finding]
     steps: list[dict]
+    budget: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -58,6 +60,12 @@ def investigate(run: dict) -> EvidenceReport:
     steps.append({"tool": "scan_braking", "summary": (f"제동 필요 {braking['needed_t']}s → 비상 제동 명령 {braking['commanded_t']}s (지연 {braking['delay_s']}s)"
                                                        if braking["delay_s"] is not None else "제동 필요 시점 또는 명령을 찾지 못했다")})
 
+    budget = timing_budget.check(perception, planning)
+    over = [r for r in budget["rows"] if not r["within"]]
+    steps.append({"tool": "check_timing_budget",
+                  "summary": "ECU 타이밍 예산 대비: " + (", ".join(f"{r['label']} {r['observed']:.0f}/{r['budget']:.0f} ms 초과" for r in over) or "모두 예산 안")
+                             + f" → {budget['route_to']}"})
+
     anomalies = [s["t"] for s in stale] + [m["t"] for m in misses]
     if perc["first_spike_t"] is not None:
         anomalies.append(perc["first_spike_t"])
@@ -68,6 +76,13 @@ def investigate(run: dict) -> EvidenceReport:
     steps.append({"tool": "select_context", "summary": f"캡슐 맥락 구간 {window['t_start']}–{window['t_end']}s (첫 이상 {window['first_anomaly_t']}s)"})
 
     findings = []
+    env_over = [r for r in budget["rows"] if r["side"] == "environment" and not r["within"]]
+    findings.append(Finding(
+        "environment", "environment_timing",
+        ("클라우드 실행 환경의 지연이 차량 ECU 타이밍 예산을 넘었다: "
+         + ", ".join(f"{r['label']} {r['observed']:.0f} ms (예산 {r['budget']:.0f})" for r in env_over)) if env_over else
+        "클라우드 실행 환경의 지연은 차량 ECU 타이밍 예산 안이었다 (실제 차에서도 생길 수 있는 수준).",
+        "proposed" if env_over else "rejected", {"rows": budget["rows"]}))
     if stale:
         run_len = _longest_run(stale)
         findings.append(Finding(
@@ -88,7 +103,7 @@ def investigate(run: dict) -> EvidenceReport:
         "planning", "planning_logic",
         "판단 로직 자체의 결함 (최신 입력에서도 늦게 제동)", "proposed",
         {"note": "로컬 정상 실행과 맥락 재생 실험으로 가른다"}))
-    return EvidenceReport(failure, window, stale, misses, perc, braking, control, findings, steps)
+    return EvidenceReport(failure, window, stale, misses, perc, braking, control, findings, steps, budget)
 
 
 def _longest_run(stale: list[dict]) -> int:

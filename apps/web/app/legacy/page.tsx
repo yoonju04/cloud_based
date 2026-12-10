@@ -23,13 +23,13 @@ export default function InboxPage() {
       .catch((err: Error) => setError(err.message));
   }, []);
 
-  async function receive(path: string) {
+  async function receive(path: string, extra: Record<string, string> = {}) {
     setBusy(true);
     setError(null);
     try {
       const created = await api<{ capsule: CapsuleSummary }>(path, {
         method: "POST",
-        body: JSON.stringify({ tenant_id: "demo", project_id: "aeb" }),
+        body: JSON.stringify({ tenant_id: "demo", project_id: "aeb", ...extra }),
       });
       router.push(`/capsules/${created.capsule.id}`);
     } catch (err) {
@@ -48,6 +48,8 @@ export default function InboxPage() {
         <span className="spacer" />
         <span className="small">SIL에서 넘어온 실패 캡슐</span>
         <button className="btn" onClick={() => receive("/api/v1/demo/carla-run")} disabled={busy}>CARLA 샘플 런</button>
+        <button className="btn" onClick={() => receive("/api/v1/demo/cloud-sil", { workload: "cloud_overload" })} disabled={busy}
+          title="클라우드 노드가 차량 ECU보다 훨씬 느렸던 실행의 실패">클라우드 과부하 실패</button>
         <button className="btn primary" data-testid="create-capsule" onClick={() => receive("/api/v1/demo/cloud-sil")} disabled={busy}
           title="같은 커밋을 클라우드 부하 아래에서 돌린 SIL 실행의 실패를 캡슐로 받는다">
           {busy ? "클라우드 SIL 실행 중…" : "클라우드 SIL 실패 가져오기"}

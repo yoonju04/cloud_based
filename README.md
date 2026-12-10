@@ -130,6 +130,7 @@ flowchart LR
 | `alembic/` | 메타데이터 리비전. 데모 기동도 `create_all`로 같은 모델을 만든다 |
 | `infra/terraform/stacks/` | 계층별 Terraform. 적용하지 않는다 |
 | `infra/terraform/statemachines/investigation.asl.json` | `waitForTaskToken` 두 곳 |
+| `sil-failure-platform/` | 인지 프로세스 지연으로 SIL에서만 나는 AEB 충돌을, 로그로 캡슐을 만들어 로컬에서 다시 재현하는 독립 실험. 루트 패키지와 설치가 겹치지 않는다. 실행은 그 폴더의 README |
 
 개념 초안의 에이전트와 코드:
 
@@ -138,6 +139,10 @@ flowchart LR
 - **원인 분석 에이전트** — `p1_investigation/diagnosis.py` (인지·판단·제어·환경)
 - **근거 검증·인계** — `p2_verification/handoff.py`
 - **정책 브로커** — `p1_investigation/policy.py`. LLM이 아니다. 아키텍처의 송신측 권한 검사다
+
+## sil-failure-platform
+
+`sil-failure-platform/`는 위 데모와 별개의 Python 프로젝트다. 같은 인지·판단·제어를 로컬 기구학에서는 통과시키고, 백그라운드 CPU 부하로 인지가 월드 틱(`world.tick`)을 못 따라가면 판단이 낡은 거리를 다시 읽어 충돌하게 만든다. 조사 코드는 오라클을 보지 않고 실행 로그만으로 캡슐을 만든다. 설치와 테스트는 그 디렉터리 안에서 한다. GitHub Actions 워크플로는 루트의 `.github/workflows/sil-failure-platform.yml`이다.
 
 ## 실행
 

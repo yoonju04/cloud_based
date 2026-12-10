@@ -1,0 +1,70 @@
+{
+  "backend": "python",
+  "capsule_key": "cap_d079a3dba0d0294b",
+  "code_versions": {
+    "converter": "handoff.convert 0.1",
+    "fidelity_revision": "de4f2f5",
+    "stack": "sil-failure-platform fidelity Stack (same binary for local and SIL)",
+    "telemetry": "csv+parquet (mcap later)"
+  },
+  "idempotency_key": "cap_d079a3dba0d0294b",
+  "local_seed": 0,
+  "modes": [
+    "local",
+    "sil"
+  ],
+  "realism": {
+    "local": {
+      "brake_dead_time_s": 0.0,
+      "brake_jerk_mps3": null,
+      "friction_g": null,
+      "lidar_hz": 40.0,
+      "line_of_sight": false,
+      "name": "local",
+      "position_noise_m": 0.0
+    },
+    "sil": {
+      "brake_dead_time_s": 0.15,
+      "brake_jerk_mps3": 20.0,
+      "friction_g": 0.8,
+      "lidar_hz": 10.0,
+      "line_of_sight": true,
+      "name": "sil",
+      "position_noise_m": 0.1
+    }
+  },
+  "scenario": {
+    "event_s": 2.0,
+    "key": "hidden_stopped_car",
+    "parameter": "reveal_ttc_s",
+    "parameter_value": 1.0,
+    "title": "\uc55e\ucc28\uc5d0 \uac00\ub824\uc9c4 \uc815\uc9c0 \ucc28\ub7c9",
+    "title_en": "stopped car hidden behind the lead"
+  },
+  "schema_version": "1.0",
+  "seed": 0,
+  "sensor": {
+    "local": {
+      "lidar_hz": 40.0,
+      "line_of_sight": false,
+      "position_noise_m": 0.0
+    },
+    "sil": {
+      "lidar_hz": 10.0,
+      "line_of_sight": true,
+      "position_noise_m": 0.1
+    }
+  },
+  "simulator": "python (no simulator)",
+  "sources": {
+    "local": "sweep_hidden_stopped_car_python/1.0_local_0.json",
+    "sil": "sweep_hidden_stopped_car_python/1.0_sil_0.json"
+  },
+  "tenant_id": "demo",
+  "vehicle": {
+    "ego_speed_mps": 16.6667,
+    "length_m": 4.5,
+    "mass_kg": null,
+    "width_m": 1.8
+  }
+}

@@ -58,6 +58,16 @@ class EsminiObjectState(ctypes.Structure):
     ]
 
 
+def esmini_library_path() -> str | None:
+    path = os.environ.get("ESMINI_LIB_PATH", "").strip()
+    return path if path and Path(path).is_file() else None
+
+
+def default_backend() -> str:
+    """'esmini' when the library is configured, else the built-in plant."""
+    return "esmini" if esmini_library_path() else "kinematic"
+
+
 class EsminiAdapter(SimulatorAdapter):
     name = "esmini"
 

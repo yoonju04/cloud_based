@@ -99,7 +99,8 @@ def test_stale_250ms_collides():
     assert _contains(ages, [50, 100, 150])
 
 
-def test_esmini_fallback_without_a_library():
+def test_esmini_fallback_without_a_library(monkeypatch):
+    monkeypatch.delenv("ESMINI_LIB_PATH", raising=False)
     adapter = EsminiAdapter()
     assert "kinematic" in adapter.detail
     state = adapter.reset(adapter.state)

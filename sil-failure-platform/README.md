@@ -51,7 +51,7 @@ background workloads ─────────► steal CPU from perception on
 | 경로 | 역할 |
 | --- | --- |
 | `autonomy/` | `ObjectState` / `PlanningInput` / `PlanningOutput`, 인지·판단·제어. 로컬과 SIL이 같은 함수를 쓴다 |
-| `adapters/` | `SimulatorAdapter`. esmini는 라이브러리가 있으면 자차 위치를 쓰고 선행차를 `SE_GetObjectState`로 읽는다. 없으면 같은 `.xosc` 파라미터의 기구학. CARLA 동기 틱, 캡슐 타임라인 |
+| `adapters/` | `SimulatorAdapter`. esmini는 라이브러리가 있으면 자차 위치를 쓰고 선행차를 `SE_GetObjectState`로 읽는다. 없으면 같은 `.xosc` 파라미터의 기구학. 캡슐 리플레이와 반사실 실행도 라이브러리가 있으면 esmini로 돈다. CARLA 동기 틱, 캡슐 타임라인 |
 | `runtime/` | 시뮬 시계, 최신값 메일박스, 프로세스 스케줄러 |
 | `telemetry/` | 실행 한 줄의 스키마와 JSONL/Parquet 기록 |
 | `evaluation/` | 시나리오 러너, CPU 부하, 충돌·TTC 오라클. 제품 코드가 여기를 보지 않는다 |

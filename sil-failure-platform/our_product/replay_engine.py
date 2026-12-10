@@ -15,6 +15,7 @@ import pandas as pd
 from adapters.scenario import ScenarioParams
 from autonomy.interfaces import ObjectState, PlanningInput
 from autonomy.planning import PlannerState, plan
+from adapters.esmini_adapter import default_backend
 from runtime.simulation import run_logical
 
 
@@ -89,6 +90,7 @@ def replay_closed_loop(capsule_dir: Path):
         mode="closed-loop-replay",
         simulator="local-capsule-replay",
         seed=int(initial.get("seed", 147)),
+        backend=default_backend(),
     )
 
 
@@ -105,4 +107,5 @@ def counterfactual_latest(capsule_dir: Path):
         mode="counterfactual-no-staleness",
         simulator="local-counterfactual",
         seed=int(initial.get("seed", 147)),
+        backend=default_backend(),
     )

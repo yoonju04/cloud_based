@@ -9,7 +9,7 @@ from handoff.api import create_app
 from handoff.cli import main
 from handoff.convert import capsule_from_sil_run, load_capsule_dir
 from handoff.harness import AgentLimitError, Limits, is_known, run_agents
-from handoff.llm import LLMResult, MockProvider, bedrock_converse_kwargs
+from handoff.llm import BedrockProvider, LLMResult, MockProvider, bedrock_converse_kwargs
 from handoff.policy import PolicyBroker
 from handoff.reproduction import Experiments, conclude, default_backend, judge
 from handoff.resources import Settings, build_services
@@ -189,6 +189,28 @@ def test_a_busy_model_is_called_again_and_a_refused_key_is_not():
     with pytest.raises(AgentLimitError, match="401"):
         run_agents(capsule, refused, wait=lambda s: None)
     assert refused.calls == 1
+
+
+def test_bedrock_says_why_it_failed_and_does_not_retry_a_denied_model():
+    from botocore.exceptions import ClientError
+
+    class FakeClient:
+        def __init__(self, code):
+            self.code, self.calls = code, 0
+
+        def converse(self, **kwargs):
+            self.calls += 1
+            assert "temperature" not in kwargs["inferenceConfig"]
+            raise ClientError({"Error": {"Code": self.code, "Message": "model is not available"}}, "Converse")
+
+    capsule = load_capsule_dir(CUT_IN)
+    for code, calls in (("AccessDeniedException", 1), ("ThrottlingException", 3)):
+        provider = BedrockProvider("us.anthropic.test", "us-east-2")
+        client = FakeClient(code)
+        provider._client = lambda timeout_s, client=client: client
+        with pytest.raises(AgentLimitError, match=f"Bedrock {code}: model is not available"):
+            run_agents(capsule, provider, wait=lambda s: None)
+        assert client.calls == calls
 
 
 def test_numbers_may_be_rounded_but_not_invented():

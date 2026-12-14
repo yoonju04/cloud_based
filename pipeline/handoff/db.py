@@ -87,6 +87,18 @@ class HypothesisRecord(Base):
     rank: Mapped[int] = mapped_column(Integer)
 
 
+class CaseFlowRecord(Base):
+    """The dev <-> test code loop of one case (codeflow.py): package, versions, analyses, reruns."""
+
+    __tablename__ = "case_flows"
+
+    capsule_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    state: Mapped[str] = mapped_column(String(32))
+    data: Mapped[dict] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
 class AuditRecord(Base):
     __tablename__ = "audit_log"
 
@@ -103,7 +115,7 @@ class AuditRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
-RLS_TABLES = ("capsules", "diagnoses", "hypotheses", "experiments", "audit_log")
+RLS_TABLES = ("capsules", "diagnoses", "hypotheses", "experiments", "audit_log", "case_flows")
 _HOOK = False
 
 
@@ -218,7 +230,7 @@ class DbAudit(AuditLog):
         result = kwargs.get("result")
         if result is not None:
             encoded = json.dumps(result)
-            if len(encoded) > 8000:
+            if len(encoded) > 30000:
                 result = {"truncated": True, "evidence_id": result.get("evidence_id"), "tool": result.get("tool")}
         record = AuditRecord(
             capsule_key=kwargs["capsule_key"],

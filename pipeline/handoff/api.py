@@ -15,7 +15,8 @@ from handoff.evidence import csv_to_ticks
 from handoff.models import Capsule, Manifest, PairedResult
 from handoff.resources import Services, Settings, build_services
 from handoff.report import markdown
-from handoff.workflow import MissingCapsule, NotWaiting, RejectedCapsule, add_result, decide, get_capsule, list_audit, list_capsules, list_events, submit
+from handoff.workflow import (MissingCapsule, NotWaiting, RejectedCapsule, add_carla_rerun, add_result, code, code_bundle, decide, get_capsule,
+                              list_audit, list_capsules, list_events, replay, rerun, send_version, submit)
 
 
 class IngestBody(BaseModel):
@@ -33,6 +34,16 @@ def simphera_runs() -> dict[str, Path]:
     if not SIMPHERA_RUNS.is_dir():
         return {}
     return {path.stem: path for path in sorted(SIMPHERA_RUNS.glob("*.json"))}
+
+
+class VersionBody(BaseModel):
+    by: str = Field(min_length=1, max_length=64)
+    why: str = Field(max_length=500)
+    files: dict[str, str]
+
+
+class RerunBody(BaseModel):
+    by: str = Field(min_length=1, max_length=64)
 
 
 class DecisionBody(BaseModel):
@@ -93,10 +104,14 @@ def create_app(services: Services) -> FastAPI:
     def simphera_index() -> dict:
         """SIL runs the SIMPHERA stand-in can hand over. A folder of run JSON, not SIMPHERA itself."""
         runs = []
+        cases = {c["sources"].get("sil"): c for c in list_capsules(services, services.settings.tenant) if c.get("sources")}
         for run_id, path in simphera_runs().items():
             record = json.loads(path.read_text(encoding="utf-8"))
-            runs.append({"run_id": run_id, "scenario": record.get("scenario"), "simulator": record.get("simulator"),
-                         "verdict": record.get("verdict"), "seed": record.get("seed")})
+            case = cases.get(path.name)
+            runs.append({"run_id": run_id, "file": path.name, "scenario": record.get("scenario"), "simulator": record.get("simulator"),
+                         "verdict": record.get("verdict"), "seed": record.get("seed"), "contact_s": record.get("contact_s"),
+                         "contact_speed_mps": record.get("contact_speed_mps"), "min_gap_m": record.get("min_gap_m"),
+                         "brake_request_s": record.get("brake_request_s"), "case_key": case["capsule_key"] if case else None})
         return {"source": str(SIMPHERA_RUNS), "runs": runs}
 
     @app.post("/v1/integrations/simphera/runs/{run_id}")
@@ -123,6 +138,34 @@ def create_app(services: Services) -> FastAPI:
     @app.post("/v1/capsules/{capsule_key}/sil-simulator/result")
     def result(capsule_key: str, body: dict, x_tenant: str | None = Header(default=None)) -> dict:
         return _step(lambda tenant: add_result(services, capsule_key, tenant, body), x_tenant)
+
+    @app.post("/v1/capsules/{capsule_key}/versions")
+    def new_version(capsule_key: str, body: VersionBody, x_tenant: str | None = Header(default=None)) -> dict:
+        """개발팀 수정: the edited files become the next version and go to the test team."""
+        return _step(lambda tenant: send_version(services, capsule_key, tenant, by=body.by, why=body.why, files=body.files), x_tenant)
+
+    @app.post("/v1/capsules/{capsule_key}/reruns")
+    def server_rerun(capsule_key: str, body: RerunBody, x_tenant: str | None = Header(default=None)) -> dict:
+        """재실행: the current version on the same scenario and seed, local and SIL conditions, on the server."""
+        return _step(lambda tenant: rerun(services, capsule_key, tenant, by=body.by), x_tenant)
+
+    @app.post("/v1/capsules/{capsule_key}/reruns/carla")
+    def carla_rerun(capsule_key: str, body: dict, by: str = "테스트팀", x_tenant: str | None = Header(default=None)) -> dict:
+        """The CARLA rerun made on the test PC with handoff.rerun_local."""
+        return _step(lambda tenant: add_carla_rerun(services, capsule_key, tenant, body, by=by), x_tenant)
+
+    @app.get("/v1/capsules/{capsule_key}/replay")
+    def replay_runs(capsule_key: str, x_tenant: str | None = Header(default=None)) -> dict:
+        return _step(lambda tenant: replay(services, capsule_key, tenant), x_tenant)
+
+    @app.get("/v1/capsules/{capsule_key}/code")
+    def code_files(capsule_key: str, version: str | None = None, x_tenant: str | None = Header(default=None)) -> dict:
+        return _step(lambda tenant: code(services, capsule_key, tenant, version), x_tenant)
+
+    @app.get("/v1/capsules/{capsule_key}/bundle")
+    def bundle(capsule_key: str, version: str | None = None, x_tenant: str | None = Header(default=None)) -> dict:
+        """The code of a version for handoff.rerun_local on the test PC."""
+        return _step(lambda tenant: code_bundle(services, capsule_key, tenant, version), x_tenant)
 
     def _step(action, x_tenant: str | None) -> dict:
         try:

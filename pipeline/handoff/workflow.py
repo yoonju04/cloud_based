@@ -26,7 +26,8 @@ from handoff.models import Capsule, Diagnosis, Manifest, PairedResult
 from handoff.reproduction import EXPERIMENTS, Experiments, check_sil_simulator_run, conclude, sil_simulator_command
 from handoff.resources import QUEUE_NAME, Services, object_key
 from handoff.rules import diagnose_capsule
-from handoff.db import CapsuleRecord, DiagnosisRecord, ExperimentRecord, HypothesisRecord
+from handoff.db import CapsuleRecord, CaseFlowRecord, DiagnosisRecord, ExperimentRecord, HypothesisRecord
+from handoff import codeflow
 
 MAX_ATTEMPTS = 3
 
@@ -123,6 +124,7 @@ def investigate(services: Services, event: dict) -> dict:
         found = experiments.finish()
         conclusion = conclude(capsule.result, found)
         _step(services, key, tenant, "RunExperiments", f"{conclusion.primary_layer}, {experiments.simulations} simulations")
+        flow = _start_flow(services, capsule, found)  # before any write in this transaction: it runs simulations
         _save(session, row, "rules", rules)
         if investigation:
             # Not one of the diagnoses: these are guesses, and nothing is concluded from them.
@@ -132,9 +134,227 @@ def investigate(services: Services, event: dict) -> dict:
         _save(session, row, "experiments", conclusion, meta={"simulations": experiments.simulations, "simulator": experiments.backend})
         for name, item in found.items():
             session.add(ExperimentRecord(capsule_key=key, tenant_id=tenant, name=name, **item))
+        session.merge(CaseFlowRecord(capsule_key=key, tenant_id=tenant, state=flow["state"], data=flow))
         row.status = "diagnosed"
     _step(services, key, tenant, "PersistHypotheses", "rules, agent, and experiment diagnoses stored")
+    if investigation:
+        _say(services, key, tenant, "sender", "receiver", "a2a.handoff", investigation.get("summary") or "",
+             {"task_id": task_id, "kind": "handoff", "payload": {k: v for k, v in investigation.items() if k != "evidence"},
+              "evidence_ids": [e.get("evidence_id") for e in investigation.get("evidence") or []]})
+    if agent is not None:
+        _say(services, key, tenant, "receiver", "dev_team", "a2a.hypothesis", agent.summary, {"task_id": task_id, "kind": "hypothesis", "payload": agent.model_dump()})
+    first = flow["analyses"][-1]
+    _say(services, key, tenant, "analysis_agent", "dev_team", "analysis", first["headline"], _analysis_brief(first))
+    _step(services, key, tenant, "AnalysisReady", f"v1 · {first['headline']}")
     return {"capsule_key": key, "status": "diagnosed"}
+
+
+# ---------------------------------------------------------------- the dev <-> test code loop (codeflow.py)
+
+def _start_flow(services: Services, capsule: Capsule, found: dict) -> dict:
+    pkg = codeflow.package(capsule)
+    flow = {
+        "package": pkg, "current": "v1", "state": "dev_fix", "round": 1,
+        "versions": [{"version": "v1", "commit": pkg["commit"], "label": pkg["label"], "files": {}, "patch": "", "changed": [],
+                      "by": "개발팀", "why": "기준 버전", "at": codeflow.now()}],
+        "reruns": [], "analyses": [],
+    }
+    try:
+        analysis = codeflow.analyse(flow, capsule, experiments=found)
+    except Exception as exc:  # the case must still say what to do next
+        analysis = _fallback_analysis(capsule, f"{type(exc).__name__}: {exc}")
+    text = codeflow.narrate(services.provider, analysis)
+    if text:
+        analysis["narrative"], analysis["author"] = text, f"{getattr(services.provider, 'name', 'LLM')} (같은 근거로 설명만 작성)"
+    flow["analyses"].append(analysis)
+    return flow
+
+
+def _fallback_analysis(capsule: Capsule, why: str) -> dict:
+    return {"version": "v1", "at": codeflow.now(), "author": "규칙 기반 분석 (mock LLM)", "evidence_from": "SIL 기록",
+            "headline": "제동 판단 코드(planning.py의 TTC_THRESHOLD_S, stack.py의 IN_PATH_M)부터 확인하세요",
+            "timeline": [], "divergence": None, "conditions": [], "cause": {"kind": "unknown", "text": f"자동 분석을 끝내지 못했어요({why}). 아래 파일부터 보세요."},
+            "proofs": [], "suspect": {"path": codeflow.PLANNING, "symbol": "TTC_THRESHOLD_S", "lines": [], "definition_line": 1}, "suggestion": None,
+            "alternatives": [], "kpi": {"local": codeflow.kpi(capsule.result.local.model_dump()), "sil": codeflow.kpi(capsule.result.sil.model_dump())}}
+
+
+def _analysis_brief(analysis: dict) -> dict:
+    s = analysis.get("suggestion") or {}
+    return {"version": analysis["version"], "headline": analysis["headline"], "cause": analysis["cause"], "suspect": analysis.get("suspect"),
+            "suggestion": {k: s.get(k) for k in ("path", "name", "from", "to", "passes")}, "proofs": analysis.get("proofs")}
+
+
+def _flow(session, key: str, tenant: str) -> tuple[CapsuleRecord, CaseFlowRecord]:
+    row = session.get(CapsuleRecord, key)
+    if row is None or row.tenant_id != tenant:
+        raise MissingCapsule(key)
+    flow = session.query(CaseFlowRecord).filter(CaseFlowRecord.capsule_key == key).with_for_update().one_or_none()
+    if flow is None:
+        raise NotWaiting("이 케이스는 아직 AI 분석이 끝나지 않았어요")
+    return row, flow
+
+
+def _put(record: CaseFlowRecord, data: dict) -> None:
+    record.data = json.loads(json.dumps(data))  # a new object, so the JSON column is written
+    record.state = data["state"]
+
+
+def send_version(services: Services, key: str, tenant: str, *, by: str, why: str, files: dict[str, str]) -> dict:
+    """The development team's edit becomes the next version and goes to the test team."""
+    with _session(services, tenant) as session:
+        row, record = _flow(session, key, tenant)
+        data = dict(record.data)
+        if data["state"] != "dev_fix":
+            raise NotWaiting(f"지금은 개발팀이 새 버전을 보낼 단계가 아니에요 ({data['state']})")
+        if not why.strip():
+            raise ValueError("무엇을 왜 고쳤는지 한 줄 적어 주세요")
+        unknown = sorted(set(files) - set(codeflow.SUT_FILES))
+        if unknown:
+            raise ValueError(f"이 파일은 고칠 수 없어요: {', '.join(unknown)}")
+        before = codeflow.sources_of(data)
+        edited = {p: s.replace("\r\n", "\n") for p, s in files.items() if s.replace("\r\n", "\n") != before[p]}
+        if not edited:
+            raise ValueError("바뀐 코드가 없어요. 코드 칸에서 고친 다음 보내 주세요")
+        for path, source in edited.items():
+            try:
+                compile(source, path, "exec")
+            except SyntaxError as exc:
+                raise ValueError(f"{path.split('/')[-1]} {exc.lineno}번째 줄 문법 오류: {exc.msg}") from exc
+        number = len(data["versions"]) + 1
+        version = f"v{number}"
+        patch = "".join(codeflow.unified(p, before[p], s) for p, s in edited.items())
+        data["versions"].append({
+            "version": version, "commit": "patch-" + codeflow.digest(patch), "label": why.strip()[:120], "files": edited, "patch": patch,
+            "changed": [{"path": p, "lines": codeflow.changed_lines(before[p], s)} for p, s in edited.items()],
+            "by": by, "why": why.strip(), "at": codeflow.now(), "based_on": data["current"],
+        })
+        data["current"], data["state"] = version, "rerun"
+        _put(record, data)
+    _say(services, key, tenant, "dev_team", "test_team", "version", f"{version}: {why.strip()}", {"version": version, "by": by, "patch": patch[:4000]})
+    _step(services, key, tenant, "VersionSent", f"{by}: {version} · {why.strip()[:80]}")
+    return get_capsule(services, key, tenant)  # type: ignore[return-value]
+
+
+def rerun(services: Services, key: str, tenant: str, *, by: str) -> dict:
+    """The test team reruns the current version on the same scenario and seed, on the server."""
+    with _session(services, tenant) as session:
+        row, record = _flow(session, key, tenant)
+        data = dict(record.data)
+        if data["state"] != "rerun":
+            raise NotWaiting(f"지금은 재실행할 단계가 아니에요 ({data['state']})")
+        capsule = _load(services, row)
+        version = data["current"]
+        if not any(r["id"] == "v1-server" for r in data["reruns"]):  # the before, on the same simulator as the after
+            base = codeflow.rerun_version(data, capsule, "v1")
+            data["reruns"].append(_store_rerun(services, row, "v1-server", base, by="자동(비교 기준)", source="server"))
+        result = codeflow.rerun_version(data, capsule, version)
+        entry = _store_rerun(services, row, f"{version}-server", result, by=by, source="server")
+        data["reruns"].append(entry)
+        _close_round(services, data, capsule, result, entry)
+        _put(record, data)
+    _after_rerun(services, key, tenant, entry, data)
+    return get_capsule(services, key, tenant)  # type: ignore[return-value]
+
+
+def add_carla_rerun(services: Services, key: str, tenant: str, run: dict, *, by: str) -> dict:
+    """The CARLA rerun made on the test PC (handoff.rerun_local). Same checks and the same next step."""
+    with _session(services, tenant) as session:
+        row, record = _flow(session, key, tenant)
+        data = dict(record.data)
+        if data["state"] != "rerun":
+            raise NotWaiting(f"지금은 재실행 결과를 받을 단계가 아니에요 ({data['state']})")
+        capsule = _load(services, row)
+        result = codeflow.check_carla_upload(data, capsule, run)
+        entry = _store_rerun(services, row, f"{data['current']}-carla", result, by=by, source="carla_pc")
+        data["reruns"] = [r for r in data["reruns"] if r["id"] != entry["id"]] + [entry]
+        _close_round(services, data, capsule, result, entry)
+        _put(record, data)
+    _after_rerun(services, key, tenant, entry, data)
+    return get_capsule(services, key, tenant)  # type: ignore[return-value]
+
+
+def _store_rerun(services: Services, row: CapsuleRecord, run_id: str, result: dict, *, by: str, source: str) -> dict:
+    services.objects.put_bytes(object_key(row.tenant_id, row.capsule_key, f"reruns/{run_id}.json"),
+                               json.dumps({"ticks": result["ticks"], "realism": result.get("realism")}).encode(), "application/json")
+    sil = result["kpi"]["sil"]
+    ok = codeflow.passed(sil) and codeflow.passed(result["kpi"].get("local") or {"verdict": "PASS"})
+    return {"id": run_id, "version": result["version"], "source": source, "simulator": result["simulator"], "kpi": result["kpi"],
+            "verdict": "PASS" if ok else "FAIL", "by": by, "at": codeflow.now()}
+
+
+def _close_round(services: Services, data: dict, capsule: Capsule, result: dict, entry: dict) -> None:
+    if entry["verdict"] == "PASS":
+        data["state"] = "passed"
+        return
+    previous = next((r["kpi"]["sil"] for r in reversed(data["reruns"][:-1]) if r["version"] != entry["version"]), None) or codeflow.kpi(capsule.result.sil.model_dump())
+    try:
+        analysis = codeflow.analyse(data, capsule, rerun={**result, "previous": previous}) if "local" in result["kpi"] else None
+    except Exception as exc:
+        analysis = None
+        data.setdefault("notes", []).append(f"재분석 실패: {exc}")
+    if analysis is None:  # a CARLA-only upload has no local side: reuse the last suggestion, with this run as evidence
+        analysis = {**data["analyses"][-1], "version": entry["version"], "at": codeflow.now(),
+                    "evidence_from": f"{entry['version']} CARLA 재실행", "kpi": {**data["analyses"][-1]["kpi"], "sil": entry["kpi"]["sil"]}}
+    text = codeflow.narrate(services.provider, analysis)
+    if text:
+        analysis["narrative"] = text
+    data["analyses"].append(analysis)
+    data["state"], data["round"] = "dev_fix", data.get("round", 1) + 1
+
+
+def _after_rerun(services: Services, key: str, tenant: str, entry: dict, data: dict) -> None:
+    sil = entry["kpi"]["sil"]
+    gap = f"충돌 {sil['contact_s']}초" if sil["collision"] else f"최소 간격 {sil['min_gap_m']} m"
+    _say(services, key, tenant, "test_team", "dev_team", "rerun", f"{entry['version']} 재실행 {entry['verdict']} ({entry['simulator']}, {gap})", entry)
+    if entry["verdict"] != "PASS":
+        last = data["analyses"][-1]
+        _say(services, key, tenant, "analysis_agent", "dev_team", "analysis", last["headline"], _analysis_brief(last))
+    _step(services, key, tenant, "RerunDone", f"{entry['version']} {entry['verdict']} · {gap}")
+
+
+def replay(services: Services, key: str, tenant: str) -> dict:
+    """Ticks of every run of the case, for the shared-timeline replay."""
+    with _session(services, tenant) as session:
+        row = session.get(CapsuleRecord, key)
+        if row is None or row.tenant_id != tenant:
+            raise MissingCapsule(key)
+        record = session.get(CaseFlowRecord, key)
+        capsule = _load(services, row)
+        result = capsule.result
+        runs = [
+            {"id": "local", "version": "v1", "label": "로컬 (이상 조건)", "simulator": result.local.simulator, "kpi": codeflow.kpi(result.local.model_dump()),
+             "ticks": [t.model_dump() for t in capsule.local_ticks]},
+            {"id": "sil", "version": "v1", "label": "클라우드 SIL", "simulator": result.sil.simulator, "kpi": codeflow.kpi(result.sil.model_dump()),
+             "ticks": [t.model_dump() for t in capsule.sil_ticks]},
+        ]
+        for entry in (record.data.get("reruns") if record else []) or []:
+            stored = json.loads(services.objects.get_bytes(object_key(row.tenant_id, key, f"reruns/{entry['id']}.json")).decode())
+            for side, ticks in stored["ticks"].items():
+                runs.append({"id": f"{entry['id']}-{side}", "version": entry["version"], "source": entry["source"],
+                             "label": f"{entry['version']} {'SIL 조건' if side == 'sil' else '이상 조건'}", "simulator": entry["simulator"],
+                             "kpi": entry["kpi"][side], "ticks": ticks})
+        return {"capsule_key": key, "event_s": row.manifest["scenario"].get("event_s"), "runs": runs}
+
+
+def code(services: Services, key: str, tenant: str, version: str | None = None) -> dict:
+    with _session(services, tenant) as session:
+        row = session.get(CapsuleRecord, key)
+        if row is None or row.tenant_id != tenant:
+            raise MissingCapsule(key)
+        record = session.get(CaseFlowRecord, key)
+        if record is None:
+            raise NotWaiting("이 케이스는 아직 AI 분석이 끝나지 않았어요")
+        sources = codeflow.sources_of(record.data, version)
+        return {"version": version or record.data["current"], "files": sources, "editable": list(codeflow.SUT_FILES)}
+
+
+def code_bundle(services: Services, key: str, tenant: str, version: str | None = None) -> dict:
+    with _session(services, tenant) as session:
+        row = session.get(CapsuleRecord, key)
+        record = session.get(CaseFlowRecord, key)
+        if row is None or record is None or row.tenant_id != tenant:
+            raise MissingCapsule(key)
+        return codeflow.bundle(record.data, _load(services, row), version or record.data["current"])
 
 
 def decide(services: Services, key: str, tenant: str, *, approved: bool, by: str) -> dict:
@@ -204,7 +424,23 @@ def process_one(services: Services) -> bool:
     return True
 
 
+def _ensure_flow(services: Services, key: str, tenant: str) -> None:
+    """A case diagnosed before workflow-v2 gets its code loop the first time it is opened."""
+    with _session(services, tenant) as session:
+        row = session.get(CapsuleRecord, key)
+        if row is None or row.tenant_id != tenant or row.status != "diagnosed" or session.get(CaseFlowRecord, key) is not None:
+            return
+        capsule = _load(services, row)
+        found = {e.name: {"status": e.status, "evidence": e.evidence} for e in session.query(ExperimentRecord).filter(ExperimentRecord.capsule_key == key)}
+    flow = _start_flow(services, capsule, found)
+    with _session(services, tenant) as session:
+        if session.get(CaseFlowRecord, key) is None:
+            session.add(CaseFlowRecord(capsule_key=key, tenant_id=tenant, state=flow["state"], data=flow))
+    _step(services, key, tenant, "AnalysisReady", f"v1 · {flow['analyses'][-1]['headline']}")
+
+
 def get_capsule(services: Services, key: str, tenant: str) -> dict | None:
+    _ensure_flow(services, key, tenant)
     with _session(services, tenant) as session:
         row = session.get(CapsuleRecord, key)
         if row is None or row.tenant_id != tenant:
@@ -250,7 +486,7 @@ def list_audit(services: Services, key: str, tenant: str) -> list[dict]:
 
 
 # Audit steps a person has to see. The screen turns these into notifications.
-EVENT_STEPS = ("PersistHypotheses", "Approval", "SilSimulatorResult")
+EVENT_STEPS = ("PersistHypotheses", "Approval", "SilSimulatorResult", "AnalysisReady", "VersionSent", "RerunDone")
 
 
 def list_events(services: Services, tenant: str, *, after: int = 0, limit: int = 50) -> list[dict]:
@@ -378,6 +614,12 @@ def _step(services: Services, capsule_key: str, tenant: str, name: str, reason: 
     )
 
 
+def _say(services: Services, capsule_key: str, tenant: str, sender: str, to: str, kind: str, summary: str, raw: dict | None) -> None:
+    """A message between agents or teams. The case page shows these as the A2A timeline."""
+    services.audit.write(capsule_key=capsule_key, task_id="", actor=sender, tool_name=kind, arguments={"to": to}, decision="sent",
+                         reason=summary[:2000], result=json.loads(json.dumps(raw, default=str)) if raw is not None else None, tenant_id=tenant)
+
+
 def _mark(services: Services, detail: dict, status: str) -> None:
     key = detail.get("capsule_key")
     if not key:
@@ -414,7 +656,16 @@ def _view(session, row: CapsuleRecord) -> dict:
                 for item in hypotheses
             ],
         }
+    record = session.get(CaseFlowRecord, row.capsule_key)
+    flow = record.data if record is not None else None
+    if flow is not None:
+        capsule_scenario = row.manifest["scenario"]["key"]
+        flow = {**flow, "carla": {"file": f"{capsule_scenario}_sil_carla_{flow['current']}.json", "bundle": f"{capsule_scenario}_{flow['current']}_code.json",
+                                  "command": f"python -m handoff.rerun_local {capsule_scenario}_{flow['current']}_code.json --backend carla --level sil -o {capsule_scenario}_sil_carla_{flow['current']}.json"}}
     return {
+        "flow": flow,
+        "stage": codeflow.stage_of(row.status, record.data if record is not None else None),
+        "sources": row.manifest.get("sources") or {},
         "capsule_key": row.capsule_key,
         "idempotency_key": row.idempotency_key,
         "status": row.status,
@@ -450,5 +701,11 @@ def _summary(session, row: CapsuleRecord) -> dict:
         "verdicts": {mode: (row.result.get(mode) or {}).get("verdict") for mode in ("local", "sil")},
         "simulators": {mode: (row.result.get(mode) or {}).get("simulator") for mode in ("local", "sil")},
         "sil_simulator": (view["experiments"].get("sil_simulator_local") or {}).get("status"),
+        "stage": view["stage"],
+        "version": (view["flow"] or {}).get("current"),
+        "round": (view["flow"] or {}).get("round"),
+        "sources": view["sources"],
+        "kpi": {mode: codeflow.kpi(row.result.get(mode) or {}) for mode in ("local", "sil")},
+        "headline": ((view["flow"] or {}).get("analyses") or [{}])[-1].get("headline"),
         "created_at": row.created_at.isoformat() if row.created_at else None,
     }

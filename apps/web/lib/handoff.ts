@@ -17,7 +17,52 @@ export type CapsuleSummary = {
   simulators: { local: string | null; sil: string | null };
   sil_simulator: string | null;
   created_at: string | null;
+  stage?: Stage;
+  version?: string | null;
+  round?: number | null;
+  sources?: Record<string, string>;
+  kpi?: { local: Kpi; sil: Kpi };
+  headline?: string | null;
 };
+
+/** Where a case is in the dev <-> test loop, and whose turn it is (pipeline/handoff/codeflow.py). */
+export type Stage = { index: number; state: string; turn: "dev" | "test" | null; label: string; tone: Tone };
+
+export type Kpi = {
+  verdict: Verdict; collision: boolean; contact_s: number | null; contact_speed_mps: number | null;
+  min_gap_m: number | null; brake_request_s: number | null; phantom_brake: boolean; simulator: string;
+};
+
+export type Suggestion = { path: string; name: string; from: string; to: string; why: string; verified: string; passes: boolean; patch: string; result: { local: Kpi; sil: Kpi } };
+
+export type Analysis = {
+  version: string; at: string; author: string; evidence_from: string; headline: string; timeline: string[];
+  divergence: { t: number; signal: string; local: number; sil: number } | null;
+  conditions: { key: string; label: string; local: string; sil: string }[];
+  cause: { kind: string; text: string }; proofs: string[];
+  suspect: { path: string; symbol: string; lines: number[]; definition_line: number } | null;
+  suggestion: Suggestion | null;
+  alternatives: { path: string; name: string; to: string; passes: boolean; sil: Kpi }[];
+  kpi: { local: Kpi; sil: Kpi }; narrative?: string;
+};
+
+export type CodeVersion = { version: string; commit: string; label: string; patch: string; changed: { path: string; lines: number[] }[]; by: string; why: string; at: string; based_on?: string };
+export type Rerun = { id: string; version: string; source: "server" | "carla_pc"; simulator: string; kpi: { local?: Kpi; sil: Kpi }; verdict: Verdict; by: string; at: string };
+
+export type Flow = {
+  package: {
+    version: string; commit: string; label: string; stack: string; diff_summary: string;
+    files: { path: string; sha: string; lines: number }[];
+    scenario: string; title: string; parameter: string; parameter_value: number; seed: number;
+    simulators: { local: string; sil: string }; realism: Record<string, Record<string, unknown>>;
+  };
+  current: string; state: string; round: number;
+  versions: CodeVersion[]; reruns: Rerun[]; analyses: Analysis[];
+  carla: { file: string; bundle: string; command: string };
+};
+
+export type ReplayTick = { t: number; ego_speed: number; request: number; visible: string[]; sensor_frame: boolean; cars: Record<string, { gap: number; lateral: number; speed: number }> };
+export type ReplayRun = { id: string; version: string; label: string; simulator: string; source?: string; kpi: Kpi; ticks: ReplayTick[] };
 
 export type RunResult = {
   verdict: Verdict;
@@ -48,12 +93,15 @@ export type CapsuleView = {
   } | null;
   diagnoses: Partial<Record<"rules" | "agent" | "experiments", DiagnosisView>>;
   experiments: Record<string, Experiment>;
+  flow: Flow | null;
+  stage: Stage;
+  sources: Record<string, string>;
 };
 
 export type HandoffEvent = {
   id: number;
   capsule_key: string;
-  step: "PersistHypotheses" | "Approval" | "SilSimulatorResult";
+  step: "PersistHypotheses" | "Approval" | "SilSimulatorResult" | "AnalysisReady" | "VersionSent" | "RerunDone";
   reason: string;
   scenario: string;
   parameter_value: number;
@@ -61,9 +109,34 @@ export type HandoffEvent = {
   created_at: string | null;
 };
 
-export type AuditEntry = { id: number; actor: string; tool_name: string; reason: string; decision: string; created_at: string | null };
+export type AuditEntry = { id: number; task_id?: string; actor: string; tool_name: string; reason: string; decision: string; created_at: string | null; arguments?: Record<string, unknown>; result?: unknown };
 
-export type SimpheraRun = { run_id: string; scenario: string; simulator: string; verdict: Verdict; seed: number };
+export type SimpheraRun = {
+  run_id: string; file: string; scenario: string; simulator: string; verdict: Verdict; seed: number;
+  contact_s: number | null; contact_speed_mps: number | null; min_gap_m: number | null; brake_request_s: number | null; case_key: string | null;
+};
+
+export const TEAM: Record<"dev" | "test", string> = { dev: "개발팀", test: "테스트팀" };
+export const SCENARIO_TITLE: Record<string, string> = { cut_in: "끼어든 차가 급제동", hidden_stopped_car: "앞차에 가려진 정지 차량" };
+
+/** "내 차례" or "○○팀 차례" for a stage owner. */
+export function turnLabel(turn: "dev" | "test" | null | undefined, role: "dev" | "test") {
+  if (!turn) return null;
+  return turn === role ? "내 차례" : `${TEAM[turn]} 차례`;
+}
+
+export function shortSim(name?: string | null) {
+  if (!name) return "-";
+  if (name.startsWith("python")) return "Python 월드";
+  if (name.toLowerCase().startsWith("carla")) return "CARLA 0.9.16";
+  if (name.toLowerCase().startsWith("esmini")) return "esmini";
+  return name.split(" ")[0];
+}
+
+export function kpiText(k?: Kpi | null) {
+  if (!k) return "-";
+  return k.collision ? `충돌 ${k.contact_s}초 · 상대속도 ${k.contact_speed_mps} m/s` : `최소 간격 ${k.min_gap_m} m${k.phantom_brake ? " · 이유 없는 조기 제동" : ""}`;
+}
 
 export async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { ...init, headers: { "Content-Type": "application/json", ...(init?.headers || {}) } });
@@ -102,7 +175,8 @@ export const EXPERIMENT_STATUS: Record<string, { label: string; tone: Tone }> = 
 export type Tone = "accent" | "success" | "warning" | "danger" | "neutral";
 
 /** Where the case is, in the words each team uses. */
-export function stage(c: { status: string; sil_simulator?: string | null; experiments?: Record<string, Experiment> }): { label: string; tone: Tone } {
+export function stage(c: { status: string; sil_simulator?: string | null; experiments?: Record<string, Experiment>; stage?: Stage }): { label: string; tone: Tone } {
+  if (c.stage) return { label: c.stage.label, tone: c.stage.tone };
   if (c.status === "queued" || c.status === "running") return { label: "에이전트 조사 중", tone: "accent" };
   if (c.status === "failed") return { label: "조사 실패", tone: "danger" };
   const sim = c.sil_simulator ?? c.experiments?.sil_simulator_local?.status ?? null;

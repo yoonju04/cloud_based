@@ -58,9 +58,8 @@ export function Replay({ runs, marks = [], title, videos, videoNote }: { runs: R
       {title && <div className="rp-title">{title}</div>}
       {videos && videos.length > 0 && (
         <>
-          <div className="rp-title">실제 시뮬레이터 영상 <span className="faint" style={{ fontWeight: 400 }}>— 아래 재생 버튼·슬라이더와 같이 움직여요</span></div>
-          <SimVideos slots={videos} t={t} playing={playing} note={videoNote} />
-          <div className="rp-title" style={{ marginTop: 12 }}>위에서 본 리플레이 <span className="faint" style={{ fontWeight: 400 }}>— 기록된 틱 데이터로 그림</span></div>
+                    <SimVideos slots={videos} t={t} playing={playing} note={videoNote} />
+          <div style={{ height: 12 }} />
         </>
       )}
       <div className="rp-panels" style={{ gridTemplateColumns: "repeat(" + Math.min(runs.length, 2) + ", minmax(0, 1fr))" }}>
@@ -72,21 +71,20 @@ export function Replay({ runs, marks = [], title, videos, videoNote }: { runs: R
         <span className="mono rp-time">{t.toFixed(2)}초</span>
       </div>
       <div className="rp-jumps">
-        <span className="faint">바로 가기</span>
-        {allMarks.map((m, i) => (
+                {allMarks.map((m, i) => (
           <button key={i} className={"s-btn small" + (m.label.startsWith("충돌") ? " rp-hit" : "")} onClick={() => { setPlaying(false); setT(m.t); }}>
             {m.t.toFixed(2)}초 {m.label}
           </button>
         ))}
       </div>
       <div className="rp-charts">
-        <Chart runs={runs} t={t} end={end} setT={setT} label="앞차와의 간격 (m) · 0 아래면 충돌" value={inPathGap} zero />
-        <Chart runs={runs} t={t} end={end} setT={setT} label="자차 속도 (km/h)" value={(k) => k.ego_speed * 3.6} />
-        <Chart runs={runs} t={t} end={end} setT={setT} label="가속 요청 (m/s²) · 음수가 제동" value={(k) => k.request} zero />
+        <Chart runs={runs} t={t} end={end} setT={setT} label="간격 (m)" value={inPathGap} zero />
+        <Chart runs={runs} t={t} end={end} setT={setT} label="속도 (km/h)" value={(k) => k.ego_speed * 3.6} />
+        <Chart runs={runs} t={t} end={end} setT={setT} label="가속 요청 (m/s²)" value={(k) => k.request} zero />
       </div>
       <div className="rp-legend">
         {runs.map((r, i) => <span key={r.id}><i style={{ background: COLORS[i % COLORS.length] }} />{r.label} · {shortSim(r.simulator)}</span>)}
-        <span className="faint">점선 차: 센서에 아직 안 보임 · 빨간 자차: 제동 요청 중 · 점선 세로줄: 제동 요청 · 빨간 띠: 충돌</span>
+        <span className="faint">점선 차 미감지 · 빨간 자차 제동 중 · 세로 점선 제동 요청 · 빨간 띠 충돌</span>
       </div>
     </div>
   );

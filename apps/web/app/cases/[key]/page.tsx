@@ -98,7 +98,7 @@ function Case({ id, account }: { id: string; account: Account }) {
   return (
     <>
       <p style={{ margin: "0 0 6px" }}><Link className="faint" href={HOME[account.role]}>← 목록으로</Link></p>
-      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 4 }}>
+      <div className="s-titlerow">
         <h1>{view.title}</h1>
         <span className={"s-pill " + view.stage.tone}>{view.stage.label}</span>
         {turn && <span className={"s-pill " + (turn === "내 차례" ? "accent mine-big" : "neutral")}>{turn}</span>}

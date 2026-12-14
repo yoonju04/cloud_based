@@ -154,6 +154,43 @@
   .s-hs { overflow-x: auto; }
   .s-hs li { min-width: 92px; }
 }
+/* Title row of a page: the title keeps its width and the pills wrap under it. */
+.s-titlerow { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 4px; }
+.s-titlerow h1 { min-width: 0; overflow-wrap: anywhere; }
+.s-crumbs { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.s-top > * { flex-shrink: 0; }
+.s-top > .s-crumbs, .s-top > .s-spacer { flex-shrink: 1; }
+/* Phone width (or a narrow side pane): the menu is always the icon rail, the top bar drops the name. */
+@media (max-width: 640px) {
+  .sim, .sim.nav-closed { grid-template-columns: 52px minmax(0, 1fr); }
+  .sim .s-brand { padding: 0 0 22px; text-align: center; font-size: 0; }
+  .sim .s-brand > * { display: none; }
+  .sim .s-brand::before { content: "dS"; font-size: 13px; font-weight: 600; }
+  .sim .s-item, .sim .s-project { justify-content: center; padding-left: 0; padding-right: 0; }
+  .sim .lbl, .sim .s-item .new { display: none; }
+  .sim .s-group { font-size: 0; padding: 8px 12px; }
+  .sim .s-group::before { content: ""; display: block; height: 1px; background: rgba(255,255,255,0.15); }
+  .s-navtoggle { display: none; }
+  .s-top { gap: 8px; padding: 0 12px; }
+  .s-who { font-size: 0; gap: 0; }
+  .s-who .s-team { font-size: 11.5px; }
+  .s-body { padding: 14px 12px 28px; }
+  .sim h1 { font-size: 20px; }
+  .s-kpis { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .s-kpi { display: flex; justify-content: space-between; align-items: baseline; padding: 8px 12px; }
+  .s-kpi b { font-size: 18px; }
+  .s-card { padding: 14px 12px; }
+  .s-card.flush { padding: 0; }
+  .s-card .head { padding: 12px; flex-wrap: wrap; }
+  .s-table th, .s-table td { padding: 9px 10px; }
+  .s-detail-head { flex-wrap: wrap; }
+  .s-dl, .s-dl.wide { grid-template-columns: minmax(0, 1fr); gap: 2px 0; }
+  .s-dl dd { margin-bottom: 8px; }
+  .s-panel { position: fixed; left: 60px; right: 8px; top: 52px; width: auto; }
+  .s-roles { grid-template-columns: minmax(0, 1fr); }
+  .s-toast { left: 60px; right: 12px; bottom: 12px; }
+  .sh-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
 
 /* Capsule v1 (윤주's first screens): same content, SIMPHERA colours. globals.css draws them with
    these variables, so the v1 wrapper only swaps the palette and a few fixed dark colours. */

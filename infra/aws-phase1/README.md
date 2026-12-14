@@ -88,10 +88,29 @@ macOS/Linux/WSL이면 같은 이름의 `.sh` 스크립트를 쓰면 돼요 (`./b
 설정은 `terraform\terraform.tfvars`에서 바꿔요. 리전·프로젝트 이름은 환경변수(`$env:AWS_REGION`, `$env:PROJECT`)로 바꿔요.
 
 - Bedrock이 아직 안 되면: `terraform.tfvars`에 `llm_provider = "mock"` 넣고 다시 `.\deploy.ps1`. 모델 호출 없이 데모가 돌아가요.
-- 다른 곳(발표장 와이파이 등)에서 열어야 하면: 그곳 IP를 `allowed_cidrs`에 추가하고 `.\deploy.ps1`을 다시 실행해요. IP는 여러 개 넣을 수 있어요.
+- 다른 사람·다른 곳에서 열어야 하면: 아래 "접속할 IP 추가하기"를 봐요.
 - 모델: 기본은 Claude Haiku 4.5예요. Bedrock 승인이 나면 `bedrock_model_id`만 바꿔서 opus/sonnet 5.5와 비교할 수 있어요(권한은 Anthropic 모델 전체에 열려 있어요).
 
 코드를 고친 뒤 다시 올릴 때도 `.\deploy.ps1` 한 번이면 돼요(새 이미지 태그로 ECS가 교체돼요).
+
+## 접속할 IP 추가하기
+
+배포한 PC의 IP만 페이지를 열 수 있어요. 팀원 집이나 발표장에서도 열려면 그쪽 IP를 추가해요.
+
+1. 열어야 하는 쪽에서 https://checkip.amazonaws.com 을 열고, 나오는 숫자(`123.45.67.89` 같은 형식)를 배포한 사람에게 보내요.
+2. 배포한 PC에서 `terraform\terraform.tfvars`의 `allowed_cidrs`에 `/32`를 붙여 추가해요.
+   ```hcl
+   allowed_cidrs = ["내IP/32", "윤주IP/32", "발표장IP/32"]
+   ```
+3. 반영해요. 이미지를 다시 빌드하지 않고 접속 규칙(ALB 보안그룹)만 바꿔서 1~2분이면 끝나요.
+   ```powershell
+   cd infra\aws-phase1\scripts
+   .\update-access.ps1
+   ```
+
+- 집 IP는 공유기를 껐다 켜면 바뀔 수 있어요. 데모 당일에 다시 확인해요.
+- 발표장 IP는 현장 와이파이에 연결해야 알 수 있어요. 핫스팟은 IP가 자주 바뀌어서 발표장 와이파이를 쓰는 게 좋아요.
+- `0.0.0.0/0`(모두에게 열기)은 받지 않아요. 로그인이 없어서, 주소를 아는 누구나 케이스를 만들고 Bedrock 비용을 쓸 수 있기 때문이에요.
 
 ## 데모 일정 (12월 15일 저녁)
 
@@ -100,7 +119,7 @@ macOS/Linux/WSL이면 같은 이름의 `.sh` 스크립트를 쓰면 돼요 (`./b
 | 언제 | 할 일 |
 |---|---|
 | 12/14 | `.\deploy.ps1`로 첫 배포. 케이스 하나로 큐 → worker → Bedrock까지 확인 |
-| 12/15 낮 | 발표장 IP를 `allowed_cidrs`에 추가하고 `.\deploy.ps1` 다시 실행 |
+| 12/15 낮 | 발표장 IP를 `allowed_cidrs`에 추가하고 `.\update-access.ps1` 실행 |
 | 12/15 저녁 | 데모 |
 | 12/15 데모 직후 | `.\destroy.ps1`로 전부 삭제 (비용 멈춤) |
 

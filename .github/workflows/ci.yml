@@ -50,3 +50,16 @@ jobs:
             terraform -chdir="$stack" validate
             terraform -chdir="$stack" fmt -check -recursive
           done
+
+  terraform-aws-phase1:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+      - name: Validate infra/aws-phase1
+        run: |
+          terraform -chdir=infra/aws-phase1/terraform init -backend=false -input=false
+          terraform -chdir=infra/aws-phase1/terraform validate
+          terraform -chdir=infra/aws-phase1/terraform fmt -check -recursive

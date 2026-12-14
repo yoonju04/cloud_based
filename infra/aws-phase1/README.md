@@ -54,37 +54,55 @@ AWS 콘솔에서 서버·DB를 하나씩 클릭해서 만드는 대신, "이런 
 5. **로그인**: `aws configure` → 액세스 키, 시크릿 키, 리전 `us-east-1`, 출력 `json`. 확인: `aws sts get-caller-identity`
 6. **Bedrock 모델 사용**: 콘솔 → Amazon Bedrock (리전 us-east-1) → Model catalog에서 Claude Haiku 4.5를 열어 사용 가능한지 확인해요. Anthropic 모델은 처음 쓸 때 사용 목적 양식을 내야 할 수 있어요. 정확한 모델 ID(`us.anthropic.claude-haiku-4-5-20251001-v1:0` 같은 inference profile ID)도 여기서 확인하고, 다르면 아래 `bedrock_model_id`를 바꿔요.
 
+7. **내 IP 확인**: https://checkip.amazonaws.com 에 나오는 주소예요. 아래 `allowed_cidrs`에 `/32`를 붙여 넣어요. HTTPS·로그인이 없어서 이 값이 없으면 배포가 멈추게 해 두었어요(`0.0.0.0/0`, 즉 모두에게 열기는 거부).
+
 ## 배포 순서 (PowerShell, 레포 루트에서)
 
 ```powershell
-cd C:Usersomendevcloud_based        # 레포 위치에 맞게
+cd <레포 폴더>                   # 예: C:\Users\<이름>\dev\cloud_based
 git checkout aws-phase1
-cd infraaws-phase1scripts
+cd infra\aws-phase1\scripts
 
 # (처음 한 번) 스크립트 실행 허용
 Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 
-# 0) Bedrock이 내 계정에서 호출되는지 먼저 확인 ("ok"가 나오면 성공)
-.edrock-check.ps1
+# 0) 설정 파일 만들기: allowed_cidrs에 내 IP/32 넣기 (필수)
+Copy-Item ..\terraform\terraform.tfvars.example ..\terraform\terraform.tfvars
+notepad ..\terraform\terraform.tfvars
 
-# 1) Terraform 상태 버킷 만들기 + terraform init (계정당 한 번)
-.ootstrap-state.ps1
+# 1) Bedrock이 내 계정에서 호출되는지 먼저 확인 ("ok"가 나오면 성공)
+.\bedrock-check.ps1
 
-# 2) 배포: ECR 생성 → 이미지 빌드·푸시 → 전체 apply → 서비스 안정화 대기
+# 2) Terraform 상태 버킷 만들기 + terraform init (계정당 한 번)
+.\bootstrap-state.ps1
+
+# 3) 배포: ECR 생성 → 이미지 빌드·푸시 → 전체 apply → 서비스 안정화 대기
 #    중간에 Terraform이 만들 목록을 보여주면 yes 입력. 첫 배포는 RDS 때문에 15~20분.
-.deploy.ps1
+.\deploy.ps1
 
 # 끝나면 "ready: http://handoff-alb-....elb.amazonaws.com" 이 출력돼요. 브라우저로 열기.
 ```
 
 macOS/Linux/WSL이면 같은 이름의 `.sh` 스크립트를 쓰면 돼요 (`./bedrock-check.sh`, `./bootstrap-state.sh`, `./deploy.sh`).
 
-설정 바꾸기: `terraform\terraform.tfvars.example`을 `terraform.tfvars`로 복사해서 수정해요. 리전·프로젝트 이름은 환경변수(`$env:AWS_REGION`, `$env:PROJECT`)로 바꿔요.
+설정은 `terraform\terraform.tfvars`에서 바꿔요. 리전·프로젝트 이름은 환경변수(`$env:AWS_REGION`, `$env:PROJECT`)로 바꿔요.
 
 - Bedrock이 아직 안 되면: `terraform.tfvars`에 `llm_provider = "mock"` 넣고 다시 `.\deploy.ps1`. 모델 호출 없이 데모가 돌아가요.
-- 나만 보게 하려면: `allowed_cidrs = ["내IP/32"]` (내 IP는 https://checkip.amazonaws.com).
+- 다른 곳(발표장 와이파이 등)에서 열어야 하면: 그곳 IP를 `allowed_cidrs`에 추가하고 `.\deploy.ps1`을 다시 실행해요. IP는 여러 개 넣을 수 있어요.
+- 모델: 기본은 Claude Haiku 4.5예요. Bedrock 승인이 나면 `bedrock_model_id`만 바꿔서 opus/sonnet 5.5와 비교할 수 있어요(권한은 Anthropic 모델 전체에 열려 있어요).
 
 코드를 고친 뒤 다시 올릴 때도 `.\deploy.ps1` 한 번이면 돼요(새 이미지 태그로 ECS가 교체돼요).
+
+## 데모 일정 (12월 15일 저녁)
+
+켜 두는 동안 하루 약 $3씩 나가요. 첫 배포는 한두 군데 막힐 수 있어서 하루 여유를 두는 게 좋아요.
+
+| 언제 | 할 일 |
+|---|---|
+| 12/14 | `.\deploy.ps1`로 첫 배포. 케이스 하나로 큐 → worker → Bedrock까지 확인 |
+| 12/15 낮 | 발표장 IP를 `allowed_cidrs`에 추가하고 `.\deploy.ps1` 다시 실행 |
+| 12/15 저녁 | 데모 |
+| 12/15 데모 직후 | `.\destroy.ps1`로 전부 삭제 (비용 멈춤) |
 
 ## 데모 해보기
 
@@ -117,8 +135,8 @@ macOS/Linux/WSL이면 같은 이름의 `.sh` 스크립트를 쓰면 돼요 (`./b
 ## 지우기
 
 ```powershell
-cd infraaws-phase1scripts
-.destroy.ps1      # yes 입력. DB, 버킷 내용, 이미지까지 전부 삭제
+cd infra\aws-phase1\scripts
+.\destroy.ps1      # yes 입력. DB, 버킷 내용, 이미지까지 전부 삭제
 ```
 
 Terraform 상태 버킷(거의 0원)은 남겨 둬요. 지우고 싶으면 스크립트가 마지막에 알려주는 명령을 쓰면 돼요.
@@ -128,4 +146,5 @@ Terraform 상태 버킷(거의 0원)은 남겨 둬요. 지우고 싶으면 스�
 - 실제 AWS 계정에 `terraform apply`는 아직 안 해봤어요(`terraform validate`까지만). 첫 배포에서 권한·네트워크 문제가 몇 개 나올 수 있어요.
 - Bedrock 실제 호출은 이번이 처음이에요. `bedrock-check`로 먼저 확인하고, 에이전트가 기대하는 JSON 형식을 모델이 잘 지키는지는 배포 후 케이스 하나로 확인해야 해요.
 - esmini는 컨테이너에 없어서 재현 실험은 Python 시뮬레이터로 돌아요. 결과가 PC의 esmini 결과와 다를 수 있어요.
-- HTTPS·로그인이 없어요(HTTP 주소만). 데모 동안만 켜 두거나 `allowed_cidrs`로 막아 주세요.
+- HTTPS·로그인이 없어요(HTTP 주소만). 그래서 `allowed_cidrs`를 필수로 두었어요.
+- `/latency`, `/legacy` 화면은 예전 backend(`/api/*`)를 불러서 AWS에서는 열리지 않아요. 데모는 Inbox·Runs·케이스 화면으로 해요.

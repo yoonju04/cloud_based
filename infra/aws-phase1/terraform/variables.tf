@@ -45,9 +45,13 @@ variable "bedrock_region" {
 }
 
 variable "allowed_cidrs" {
-  description = "Who may open the web page (ALB port 80). Put your own IP as x.x.x.x/32 to keep the demo private."
+  description = "Who may open the web page (ALB port 80), e.g. [\"203.0.113.7/32\"]. Required: there is no HTTPS or login, so the page must not be open to everyone."
   type        = list(string)
-  default     = ["0.0.0.0/0"]
+
+  validation {
+    condition     = length(var.allowed_cidrs) > 0 && alltrue([for c in var.allowed_cidrs : can(cidrhost(c, 0)) && !endswith(c, "/0")])
+    error_message = "allowed_cidrs must list your own IP ranges such as \"203.0.113.7/32\"; 0.0.0.0/0 (everyone) is not allowed."
+  }
 }
 
 variable "db_instance_class" {

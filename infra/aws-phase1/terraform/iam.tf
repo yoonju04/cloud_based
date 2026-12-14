@@ -71,9 +71,14 @@ data "aws_iam_policy_document" "task" {
       "bedrock:InvokeModel",
       "bedrock:InvokeModelWithResponseStream",
     ]
-    # Cross-region inference profiles (us.*) route to foundation models in
-    # several regions, so the model ARNs are not known up front.
-    resources = ["*"]
+    # Anthropic models only. Cross-region inference profiles (us.*, global.*)
+    # route to foundation models in several regions, so the region is a
+    # wildcard. Haiku 4.5 is the default; opus/sonnet 5.5 stay callable for the
+    # model comparison once Bedrock access is approved.
+    resources = [
+      "arn:aws:bedrock:*::foundation-model/anthropic.*",
+      "arn:aws:bedrock:*:${local.account_id}:inference-profile/*.anthropic.*",
+    ]
   }
 
   statement {

@@ -364,6 +364,59 @@ function AnalysisSummary({ a }: { a: Analysis }) {
   );
 }
 
+type ReasonStep = { did: string; got: string; so: string; key?: boolean };
+
+/** How the analysis came to its conclusion, step by step, from the numbers it stored. */
+function reasoningSteps(a: Analysis, rows: ExperimentRow[]): ReasonStep[] {
+  const { local, sil } = a.kpi;
+  const steps: ReasonStep[] = [];
+  if (a.divergence) steps.push({
+    did: "로컬과 SIL 주행 기록을 시간축으로 비교",
+    got: sec(a.divergence.t) + "에 " + (SIGNAL_NAME[a.divergence.signal] ?? a.divergence.signal) + "이 처음 달라짐 (로컬 " + a.divergence.local + " / SIL " + a.divergence.sil + ")",
+    so: "이 시점부터 두 실행이 다르게 움직였어요",
+  });
+  steps.push({
+    did: "같은 코드의 로컬·SIL 결과 비교",
+    got: "로컬 " + local.verdict + ", SIL " + sil.verdict,
+    so: local.verdict === "PASS" && sil.verdict === "FAIL" ? "코드 로직은 맞고, 현실 조건을 버틸 여유가 없어요" : local.verdict === "FAIL" ? "이상 조건에서도 실패해서 로직 자체가 문제예요" : "결과 차이 없음",
+    key: true,
+  });
+  for (const r of rows.filter((r) => /빼고/.test(r.test))) steps.push({ did: r.test, got: r.result, so: r.key ? "이 조건이 충돌을 결정해요" : "이 조건만으로는 설명이 안 돼요", key: r.key });
+  for (const r of rows.filter((r) => /재생|재입력|같은 입력/.test(r.test))) steps.push({ did: r.test, got: r.result, so: r.key ? "코드가 SIL에서 다르게 돌았어요" : "코드는 SIL과 똑같이 판단했어요 → 고칠 건 판단 기준", key: r.key });
+  for (const r of rows.filter((r) => !/빼고|재생|재입력|같은 입력/.test(r.test))) steps.push({ did: r.test, got: r.result, so: r.means, key: r.key });
+  const s = a.suggestion;
+  if (s) {
+    const tried = [{ name: s.name, to: s.to, passes: s.passes, gap: s.result.sil.min_gap_m }, ...a.alternatives.map((x) => ({ name: x.name, to: x.to, passes: x.passes, gap: x.sil.min_gap_m }))];
+    const ok = tried.filter((t) => t.passes);
+    steps.push({
+      did: "수정 후보 " + tried.length + "개를 SIL 조건으로 각각 실행",
+      got: ok.length + "개 통과 (" + ok.map((t) => t.name + " " + t.to + " → 최소 " + t.gap + " m").join(", ") + "), " + (tried.length - ok.length) + "개 실패",
+      so: "통과한 것 중 여유가 가장 큰 " + s.name + " " + s.from + " → " + s.to + " 선택",
+      key: true,
+    });
+    const carla = (s as Suggestion & { carla?: CarlaCheck }).carla;
+    if (carla) steps.push({ did: "같은 코드를 CARLA로 녹화", got: carla.verdict + (carla.min_gap_m != null ? " · 최소 " + carla.min_gap_m + " m" : ""), so: carla.verdict === "PASS" ? "실제 시뮬레이터에서도 통과 — 제안 확정" : "CARLA에선 아직 실패 — 다른 수정 필요", key: carla.verdict !== "PASS" });
+  }
+  return steps;
+}
+
+function Reasoning({ a, rows }: { a: Analysis; rows: ExperimentRow[] }) {
+  return (
+    <ol className="rs">
+      {reasoningSteps(a, rows).map((st, i) => (
+        <li key={i} className={st.key ? "key" : undefined}>
+          <span className="rs-n">{i + 1}</span>
+          <div>
+            <div className="rs-did">{st.did}</div>
+            <div className="rs-got">{st.got}</div>
+            <div className="rs-so">→ {st.so}</div>
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function AnalysisView({ flow }: { flow: Flow }) {
   const [at, setAt] = useState(flow.analyses.length - 1);
   const a = flow.analyses[Math.min(at, flow.analyses.length - 1)];
@@ -407,19 +460,8 @@ function AnalysisView({ flow }: { flow: Flow }) {
         </tbody>
       </table>
 
-      {rows.length > 0 && (
-        <>
-          <h3 className="s-sub">실험</h3>
-          <table className="s-table boxed">
-            <thead><tr><th>실험</th><th>결과</th><th>의미</th></tr></thead>
-            <tbody>
-              {rows.map((r, i) => (
-                <tr key={i}><td>{r.test}</td><td>{r.result}</td><td>{r.means && <span className={"s-pill " + (r.key ? "warning" : "neutral")}>{r.means}</span>}</td></tr>
-              ))}
-            </tbody>
-          </table>
-        </>
-      )}
+      <h3 className="s-sub">판단 근거</h3>
+      <Reasoning a={a} rows={rows} />
 
       {a.alternatives.length > 0 && (
         <>

@@ -27,6 +27,7 @@ class Settings:
     database_admin_url: str | None = None
     s3_endpoint_url: str | None = None
     s3_bucket: str = "capsules"
+    video_bucket: str | None = None  # simulator videos; falls back to the capsule store
     s3_access_key: str = ""
     s3_secret_key: str = ""
     s3_region: str = "us-east-1"
@@ -52,6 +53,7 @@ class Settings:
             database_admin_url=os.environ.get("DATABASE_ADMIN_URL") or None,
             s3_endpoint_url=os.environ.get("S3_ENDPOINT_URL") or None,
             s3_bucket=os.environ.get("S3_BUCKET", "capsules"),
+            video_bucket=os.environ.get("HANDOFF_VIDEO_BUCKET") or None,
             s3_access_key=os.environ.get("S3_ACCESS_KEY", ""),
             s3_secret_key=os.environ.get("S3_SECRET_KEY", ""),
             s3_region=os.environ.get("S3_REGION", "us-east-1"),
@@ -162,6 +164,10 @@ class S3ObjectStore:
     def get_bytes(self, key: str) -> bytes:
         body = self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
         return body
+
+    def presigned_url(self, key: str, expires_s: int = 3600) -> str:
+        """A time-limited GET URL, so a browser streams a private video straight from S3 (Range requests included)."""
+        return self.client.generate_presigned_url("get_object", Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=expires_s)
 
     def exists(self, key: str) -> bool:
         from botocore.exceptions import ClientError
@@ -335,6 +341,7 @@ class Services:
     provider: LLMProvider
     audit: DbAudit
     _owns_memory: bool = field(default=False)
+    videos: Any = None  # ObjectStore for simulator videos (HANDOFF_VIDEO_BUCKET); None means "objects"
 
 
 def build_services(settings: Settings, *, objects: ObjectStore | None = None, queue: Queue | None = None) -> Services:
@@ -357,7 +364,20 @@ def build_services(settings: Settings, *, objects: ObjectStore | None = None, qu
         events=EventBus(queue),
         provider=build_provider(settings),
         audit=DbAudit(sessions),
+        videos=build_video_store(settings, objects),
     )
+
+
+def build_video_store(settings: Settings, objects: ObjectStore) -> ObjectStore:
+    """Videos go to their own private bucket on AWS (HANDOFF_VIDEO_BUCKET); elsewhere they share the capsule store."""
+    if not settings.video_bucket:
+        return objects
+    from dataclasses import replace
+
+    store = S3ObjectStore(replace(settings, s3_bucket=settings.video_bucket))
+    if settings.s3_endpoint_url:  # MinIO creates buckets on demand; on AWS Terraform made it
+        store.ensure_bucket()
+    return store
 
 
 def build_object_store(settings: Settings) -> ObjectStore:

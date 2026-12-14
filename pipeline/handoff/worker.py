@@ -15,6 +15,12 @@ from handoff.workflow import process_one
 
 def serve(services=None) -> None:
     services = services or build_services(Settings.from_env())
+    try:  # the analysis checks suggestions against CARLA runner recordings
+        from handoff.videos import seed_samples
+
+        seed_samples(services, services.settings.tenant)
+    except Exception as exc:
+        print(f"video seed skipped: {exc}", flush=True)
     stopped = {"flag": False}
 
     def stop(signum, frame) -> None:

@@ -84,6 +84,52 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "capsules" {
   }
 }
 
+# ---------- S3 (videos: every simulator run films itself) ----------
+# Private. The API hands the browser short-lived presigned GET URLs (GET /v1/videos/{id} -> 307).
+# Keys: <tenant>/cases/<case>/videos/<version>/<level>-<sim>-<id>/{video.mp4,frames.json,run.json}
+#       <tenant>/runs/<scenario>/<value>/s<seed>/<level>-<sim>/<code_sha>/<id>/...   (runner uploads)
+resource "aws_s3_bucket" "videos" {
+  bucket        = "${local.name}-videos-${local.account_id}-${var.region}"
+  force_destroy = true # demo: destroy deletes the videos
+}
+
+resource "aws_s3_bucket_public_access_block" "videos" {
+  bucket                  = aws_s3_bucket.videos.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_ownership_controls" "videos" {
+  bucket = aws_s3_bucket.videos.id
+  rule {
+    object_ownership = "BucketOwnerEnforced"
+  }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "videos" {
+  bucket = aws_s3_bucket.videos.id
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "videos" {
+  count  = var.video_retention_days > 0 ? 1 : 0
+  bucket = aws_s3_bucket.videos.id
+  rule {
+    id     = "expire-videos"
+    status = "Enabled"
+    filter {}
+    expiration {
+      days = var.video_retention_days
+    }
+  }
+}
+
 # ---------- SQS + DLQ (investigation queue) ----------
 resource "aws_sqs_queue" "dlq" {
   name                      = "${local.name}-events-dlq"

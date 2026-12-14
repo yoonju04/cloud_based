@@ -87,6 +87,43 @@ class HypothesisRecord(Base):
     rank: Mapped[int] = mapped_column(Integer)
 
 
+class CaseFlowRecord(Base):
+    """The dev <-> test code loop of one case (codeflow.py): package, versions, analyses, reruns."""
+
+    __tablename__ = "case_flows"
+
+    capsule_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    state: Mapped[str] = mapped_column(String(32))
+    data: Mapped[dict] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class VideoRecord(Base):
+    """A recorded simulator run: the MP4, frames.json and run.json live in the object store (S3 on AWS).
+
+    Found by lookup: scenario, value, seed, level, simulator kind and the code_sha of the code that ran.
+    A case/version is set when the run belongs to one (a rerun); runner uploads without a case have none.
+    """
+
+    __tablename__ = "videos"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    scenario: Mapped[str] = mapped_column(String(64), index=True)
+    value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    seed: Mapped[int] = mapped_column(Integer)
+    level: Mapped[str] = mapped_column(String(16))
+    kind: Mapped[str] = mapped_column(String(16))
+    code_sha: Mapped[str] = mapped_column(String(16), index=True)
+    capsule_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    version: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    source: Mapped[str] = mapped_column(String(32))
+    object_key: Mapped[str] = mapped_column(Text)
+    meta: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class AuditRecord(Base):
     __tablename__ = "audit_log"
 
@@ -103,7 +140,7 @@ class AuditRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
-RLS_TABLES = ("capsules", "diagnoses", "hypotheses", "experiments", "audit_log")
+RLS_TABLES = ("capsules", "diagnoses", "hypotheses", "experiments", "audit_log", "case_flows", "videos")
 _HOOK = False
 
 
@@ -218,7 +255,7 @@ class DbAudit(AuditLog):
         result = kwargs.get("result")
         if result is not None:
             encoded = json.dumps(result)
-            if len(encoded) > 8000:
+            if len(encoded) > 30000:
                 result = {"truncated": True, "evidence_id": result.get("evidence_id"), "tool": result.get("tool")}
         record = AuditRecord(
             capsule_key=kwargs["capsule_key"],

@@ -25,6 +25,7 @@ AWS 콘솔에서 서버·DB를 하나씩 클릭해서 만드는 대신, "이런 
 | localhost 포트 | **ALB** (로드밸런서) | 인터넷 주소 하나. `/v1/*`는 API로, 나머지는 웹으로 보냄 |
 | Postgres | **RDS Postgres 16** (db.t4g.micro) | 케이스·진단·감사 로그 DB. 행 단위 보안(RLS) 그대로 |
 | MinIO | **S3** 버킷 | 캡슐 파일(텔레메트리, manifest) 저장 |
+| (로컬 `var/objects`) | **S3** 영상 버킷 (비공개) | 모든 시뮬레이터 실행이 자동으로 찍은 MP4 + frames.json + run.json. 브라우저는 API가 주는 presigned URL(1시간)로 받아요 |
 | Redis 큐 | **SQS** + **DLQ** | 조사 작업 큐. 3번 실패한 작업은 DLQ(실패함)로 |
 | 코드 속 비밀번호 | **Secrets Manager** | DB 접속 주소·비밀번호 |
 | `HANDOFF_LLM_PROVIDER=mock` | **Bedrock** (Claude Haiku 4.5) | 조사 에이전트의 LLM |
@@ -39,7 +40,11 @@ AWS 콘솔에서 서버·DB를 하나씩 클릭해서 만드는 대신, "이런 
 - `HANDOFF_OBJECT_STORE=s3` → 진짜 S3 (키 없이 태스크 역할 권한 사용)
 - `HANDOFF_APP_DB_PASSWORD` → RLS용 `handoff_app` 계정 비밀번호. RDS 관리자 계정은 슈퍼유저가 아니라서, 재시작할 때 예전 코드가 `ALTER ROLE ... NOSUPERUSER`에서 실패하던 걸 고쳤어요.
 - `BEDROCK_MODEL_ID`, `BEDROCK_REGION` → Bedrock 모델과 리전
-- 재현 실험은 컨테이너 안에서 **Python 시뮬레이터**(`HANDOFF_SIM_BACKEND=python`)를 써요. esmini는 이미지에 넣지 않았어요.
+- 재현 실험은 컨테이너 안에서 **Python 시뮬레이터**(`HANDOFF_SIM_BACKEND=python`)를 써요.
+- `HANDOFF_VIDEO_BUCKET` → 영상 버킷. `GET /v1/videos/{id}`가 presigned URL로 307 리다이렉트해요(로컬은 같은 주소에서 Range 스트리밍).
+- `HANDOFF_RENDER_VIDEOS=auto` → 케이스가 열릴 때(v1)와 서버 재실행 뒤마다, 그 버전의 코드를 컨테이너 안에서 **esmini로 한 번 더 돌려** 영상으로 찍어요. GPU 없이 Xvfb + Mesa(소프트웨어 렌더링) + ffmpeg. 이미지에 esmini v3.12.1 Linux 릴리스가 들어가요(이미지가 수백 MB 커져요). 화면의 영상에는 "esmini 자동 렌더러"라고 표시돼요. 판정(PASS/FAIL)은 여전히 Python 시뮬레이터 결과예요.
+- CARLA 영상은 CARLA가 도는 곳(지금은 테스트 PC, 나중에 GPU EC2)에서 `rerun_local --backend carla` / `record_carla`가 실행할 때마다 자동으로 찍어 결과 파일에 같이 넣거나 `POST /v1/videos`로 올려요. GPU EC2 러너에서도 같은 코드가 그대로 돌아요.
+- 영상 저장소가 비어 있으면 `fixtures/videos`의 CARLA 러너 녹화 8개(두 시나리오 × 4개 코드)를 처음 데이터로 넣어요("초기 데이터"로 표시).
 
 ## 준비물 (한 번만)
 
@@ -123,12 +128,12 @@ macOS/Linux/WSL이면 같은 이름의 `.sh` 스크립트를 쓰면 돼요 (`./b
 | 항목 | 월 |
 |---|---|
 | ALB | ~$18 |
-| Fargate (api 0.5vCPU/1GB, worker 0.5/1GB, web 0.25/0.5GB) | ~$45 |
+| Fargate (api 1vCPU/2GB, worker 1/2GB, web 0.25/0.5GB — esmini 영상 렌더링 때문에 api·worker를 두 배로) | ~$80 |
 | 공인 IPv4 (태스크 3 + ALB 2) | ~$18 |
 | RDS db.t4g.micro + 20GB | ~$14 |
 | S3, SQS, ECR, Secrets Manager, CloudWatch | ~$2 |
 | Bedrock (Haiku, 데모 수십 건) | 몇 센트~$1 |
-| **합계** | **약 $90/월 ≈ 하루 $3** |
+| **합계** | **약 $125/월 ≈ 하루 $4** (`render_videos=false`에 api/worker를 512/1024로 되돌리면 약 $90) |
 
 프리 티어(가입 12개월 등)면 RDS·ALB 일부가 무료일 수 있어요. 데모가 끝나면 바로 지우는 게 제일 싸요.
 
@@ -145,6 +150,7 @@ Terraform 상태 버킷(거의 0원)은 남겨 둬요. 지우고 싶으면 스�
 
 - 실제 AWS 계정에 `terraform apply`는 아직 안 해봤어요(`terraform validate`까지만). 첫 배포에서 권한·네트워크 문제가 몇 개 나올 수 있어요.
 - Bedrock 실제 호출은 이번이 처음이에요. `bedrock-check`로 먼저 확인하고, 에이전트가 기대하는 JSON 형식을 모델이 잘 지키는지는 배포 후 케이스 하나로 확인해야 해요.
-- esmini는 컨테이너에 없어서 재현 실험은 Python 시뮬레이터로 돌아요. 결과가 PC의 esmini 결과와 다를 수 있어요.
+- 재현 실험은 Python 시뮬레이터로 돌아요. 결과가 PC의 esmini 결과와 다를 수 있어요.
+- 영상 버킷·esmini 렌더링이 들어간 Docker 이미지는 아직 빌드해 보지 않았어요. 같은 렌더링 코드는 Linux 박스(Xvfb + Mesa, GPU 없음)에서만 확인했어요. Fargate 1 vCPU에서 영상 하나에 걸리는 시간도 아직 재 보지 않았어요.
 - HTTPS·로그인이 없어요(HTTP 주소만). 그래서 `allowed_cidrs`를 필수로 두었어요.
 - `/latency`, `/legacy` 화면은 예전 backend(`/api/*`)를 불러서 AWS에서는 열리지 않아요. 데모는 Inbox·Runs·케이스 화면으로 해요.

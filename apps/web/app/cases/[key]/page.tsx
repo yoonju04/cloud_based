@@ -7,6 +7,8 @@ import { Shell } from "../../../components/Shell";
 import { Replay, type Mark } from "../../../components/Replay";
 import { CodePane, withConstant } from "../../../components/CodePane";
 import { A2ATimeline } from "../../../components/A2ATimeline";
+import { A2APanel } from "../../../components/A2APanel";
+import { LocalPackage } from "../../../components/LocalPackage";
 import { SimVideos, type VideoSlot } from "../../../components/SimVideos";
 import { HOME, type Account, type Role } from "../../../lib/account";
 import {
@@ -134,12 +136,12 @@ function Case({ id, account }: { id: string; account: Account }) {
         <section className="s-card">
           <div className="s-detail-head" style={{ marginBottom: 8 }}>
             <div>
-              <h2>에이전트·팀이 주고받은 메시지 (A2A)</h2>
-              <p className="faint" style={{ margin: 0 }}>누가 누구에게 무엇을 보냈는지 시간순으로 보여요. 줄마다 원본 JSON을 펼쳐 볼 수 있어요.</p>
+              <h2>에이전트끼리 주고받은 작업 (A2A · 테스트팀 ↔ 개발팀)</h2>
+              <p className="faint" style={{ margin: 0 }}>흩어진 로그를 사람이 뒤지지 않도록, 각 팀 에이전트가 필요한 것만 요청하고 근거(기록 파일 · 필드/행)가 달린 답을 받아요. 줄마다 실제로 주고받은 JSON-RPC 요청·응답 원본을 펼쳐 볼 수 있어요.</p>
             </div>
             <button className="s-btn small" onClick={() => setShowLog(!showLog)}>{showLog ? "접기" : "펼치기"}</button>
           </div>
-          {showLog && <A2ATimeline audit={audit} />}
+          {showLog && <A2APanel capsuleKey={id} refresh={audit.length} />}
         </section>
       </div>
     </>
@@ -183,6 +185,8 @@ function Log({ audit }: { audit: AuditEntry[] }) {
           ))}
         </tbody>
       </table>
+      <h3 className="s-sub">팀 메시지 · 에이전트 도구 호출 (감사 로그)</h3>
+      <A2ATimeline audit={audit} />
     </>
   );
 }
@@ -300,6 +304,8 @@ function Detail({ index, view, runs, vids, account, onDone }: { index: number; v
           why="이상 조건 재실행도 여기서 자동으로 해요. 이상 조건 PASS + SIL FAIL이면 '시뮬레이터 탓'이 아니라 '코드가 현실 조건을 못 버팀'이에요."
           next="개발팀이 이 분석을 보고 코드를 고쳐 새 버전을 보내요." />
         <AnalysisView flow={flow} />
+        <h3 className="s-sub">내 PC에서 직접 돌려 보기</h3>
+        <LocalPackage capsuleKey={view.capsule_key} flow={flow} version={last.version} />
         <h3 className="s-sub">어디서 갈라졌나 — 로컬 vs 클라우드 SIL</h3>
         {base.length === 2 && <Replay runs={latestPair(flow, runs)} marks={divergenceMarks(last)} />}
       </>
@@ -566,6 +572,7 @@ function FixStage({ view, runs, vids, account, onDone, now }: { view: CapsuleVie
       <h3 className="s-sub">2) 코드 {editable ? "— 여기서 바로 고치거나, 내 .py·주피터 파일을 올려요" : "(읽기 전용)"}</h3>
       <UploadPanel view={view} flow={flow} account={account} editable={editable} onDone={onDone}
         onLoadEditor={(f) => { setEdited({ ...edited, ...f }); setPath(Object.keys(f)[0] ?? null); }} />
+      <LocalPackage capsuleKey={view.capsule_key} flow={flow} version={a.version} withUpload />
       <div className="fx">
         <div className="fx-code">
           <div className="fx-tabs">

@@ -27,7 +27,7 @@ from handoff.reproduction import EXPERIMENTS, Experiments, check_sil_simulator_r
 from handoff.resources import QUEUE_NAME, Services, object_key
 from handoff.rules import diagnose_capsule
 from handoff.db import CapsuleRecord, CaseFlowRecord, DiagnosisRecord, ExperimentRecord, HypothesisRecord
-from handoff import codeflow, render, videos as video_index
+from handoff import a2a, codeflow, render, videos as video_index
 from handoff.upload import UploadError, analyse_upload
 
 MAX_ATTEMPTS = 3
@@ -148,6 +148,7 @@ def investigate(services: Services, event: dict) -> dict:
     _say(services, key, tenant, "analysis_agent", "dev_team", "analysis", first["headline"], _analysis_brief(first))
     _step(services, key, tenant, "AnalysisReady", f"v1 · {first['headline']}")
     _film(services, key, tenant, capsule, flow, "v1")
+    a2a.evidence_on_failure(services, tenant, key, "v1", "case_opened")  # the dev agent asks for the evidence of the failure
     return {"capsule_key": key, "status": "diagnosed"}
 
 
@@ -252,6 +253,7 @@ def send_version(services: Services, key: str, tenant: str, *, by: str, why: str
         _put(record, data)
     _say(services, key, tenant, "dev_team", "test_team", "version", f"{version}: {why.strip()}", {"version": version, "by": by, "patch": patch[:4000]})
     _step(services, key, tenant, "VersionSent", f"{by}: {version} · {why.strip()[:80]}")
+    a2a.explain_on_change(services, tenant, key, to_version=version, trigger="version_sent")  # the test agent asks what changed
     return get_capsule(services, key, tenant)  # type: ignore[return-value]
 
 
@@ -277,6 +279,7 @@ def upload_code(services: Services, key: str, tenant: str, *, filename: str, con
          {"filename": result["filename"], "kind": result["kind"], "mapping": result["mapping"], "changed": [{k: f[k] for k in ("path", "lines", "symbols", "constants")} for f in result["changed"]]})
     _say(services, key, tenant, "ai", "dev_team", "upload_analysis", a["headline"],
          {"kpi": result["kpi"], "explain": a["explain"], "suggestion": {k: (a["suggestion"] or {}).get(k) for k in ("path", "name", "from", "to", "passes")}})
+    a2a.explain_on_change(services, tenant, key, upload_id=result["id"], trigger="code_uploaded")
     return result
 
 
@@ -395,6 +398,8 @@ def _after_rerun(services: Services, key: str, tenant: str, entry: dict, data: d
         last = data["analyses"][-1]
         _say(services, key, tenant, "analysis_agent", "dev_team", "analysis", last["headline"], _analysis_brief(last))
     _step(services, key, tenant, "RerunDone", f"{entry['version']} {entry['verdict']} · {gap}")
+    if entry["verdict"] != "PASS":  # back to the developer: the dev agent asks for the evidence of this failure
+        a2a.evidence_on_failure(services, tenant, key, entry["version"], "rerun_failed")
 
 
 def _keep_carla_video(services: Services, key: str, tenant: str, data: dict, version: str, clip: dict, run: dict) -> None:
@@ -447,6 +452,24 @@ def code(services: Services, key: str, tenant: str, version: str | None = None) 
             raise NotWaiting("이 케이스는 아직 AI 분석이 끝나지 않았어요")
         sources = codeflow.sources_of(record.data, version)
         return {"version": version or record.data["current"], "files": sources, "editable": list(codeflow.SUT_FILES)}
+
+
+def local_package(services: Services, key: str, tenant: str, *, version: str | None = None, variant: str | None = None) -> tuple[str, bytes]:
+    """로컬 실행 패키지 (esmini): this case at that code version as a zip that runs on the developer's PC."""
+    from handoff import localpkg
+
+    with _session(services, tenant) as session:
+        row = session.get(CapsuleRecord, key)
+        record = session.get(CaseFlowRecord, key)
+        if row is None or row.tenant_id != tenant:
+            raise MissingCapsule(key)
+        if record is None:
+            raise NotWaiting("이 케이스는 아직 AI 분석이 끝나지 않았어요")
+        data, capsule = record.data, _load(services, row)
+    m = capsule.manifest
+    find = lambda level, kind, sha: video_index.lookup(services, tenant, m.scenario.key, m.scenario.parameter_value, m.seed, level, kind, sha)  # noqa: E731
+    name, blob, _case = localpkg.build_zip(data, capsule, version=version, variant=variant, find_video=find)
+    return name, blob
 
 
 def code_bundle(services: Services, key: str, tenant: str, version: str | None = None) -> dict:
@@ -538,6 +561,7 @@ def _ensure_flow(services: Services, key: str, tenant: str) -> None:
         if session.get(CaseFlowRecord, key) is None:
             session.add(CaseFlowRecord(capsule_key=key, tenant_id=tenant, state=flow["state"], data=flow))
     _step(services, key, tenant, "AnalysisReady", f"v1 · {flow['analyses'][-1]['headline']}")
+    a2a.evidence_on_failure(services, tenant, key, "v1", "case_opened")
 
 
 def get_capsule(services: Services, key: str, tenant: str) -> dict | None:

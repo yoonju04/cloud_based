@@ -140,7 +140,26 @@ class AuditRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
-RLS_TABLES = ("capsules", "diagnoses", "hypotheses", "experiments", "audit_log", "case_flows", "videos")
+class A2ATaskRecord(Base):
+    """One A2A task between the test-team and dev-team agents (handoff.a2a): the JSON-RPC request and response as sent."""
+
+    __tablename__ = "a2a_tasks"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    capsule_key: Mapped[str] = mapped_column(String(64), index=True)
+    from_agent: Mapped[str] = mapped_column(String(32))
+    to_agent: Mapped[str] = mapped_column(String(32))
+    skill: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(32))
+    trigger: Mapped[str] = mapped_column(String(64))
+    request: Mapped[dict] = mapped_column(JSON)
+    response: Mapped[dict] = mapped_column(JSON)
+    summary: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+RLS_TABLES = ("capsules", "diagnoses", "hypotheses", "experiments", "audit_log", "case_flows", "videos", "a2a_tasks")
 _HOOK = False
 
 

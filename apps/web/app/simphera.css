@@ -279,3 +279,21 @@
 .up-drop { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .up-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .up-err { border-left: 4px solid var(--s-danger); background: var(--s-danger-bg); padding: 8px 10px; border-radius: 4px; margin-top: 10px; }
+
+/* A2A tasks (components/A2APanel.tsx) and the local esmini package (components/LocalPackage.tsx) */
+.a2a-cards { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.a2a-cards a { text-decoration: none; }
+.a2a-list { max-height: 900px; }
+.a2a-task { padding: 10px 14px; }
+.a2a-plain { display: grid; grid-template-columns: 64px 1fr; gap: 6px 10px; margin: 8px 0 4px; font-size: 13px; }
+.a2a-k { color: var(--s-faint); font-size: 12px; padding-top: 2px; }
+.a2a-claims { margin: 0; padding-left: 20px; }
+.a2a-claims li { margin-bottom: 3px; }
+.a2a-src { display: inline-block; font-family: var(--mono); font-size: 11px; color: var(--s-accent); background: var(--s-accent-bg); border-radius: 3px; padding: 0 5px; margin-left: 2px; }
+.a2a-files { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.a2a-files a { text-decoration: none; }
+.warning-t { color: var(--s-warning); }
+.lp { border-left-color: var(--s-success); background: var(--s-success-bg); margin-top: 10px; }
+.lp-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.lp-btns a { text-decoration: none; }
+.a2a-task pre { max-height: 420px; overflow: auto; }

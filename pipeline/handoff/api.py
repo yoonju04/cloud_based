@@ -17,7 +17,8 @@ from handoff.models import Capsule, Manifest, PairedResult
 from handoff.resources import Services, Settings, build_services
 from handoff.report import markdown
 from handoff.workflow import (MissingCapsule, NotWaiting, RejectedCapsule, add_carla_rerun, add_result, code, code_bundle, decide, get_capsule,
-                              list_audit, list_capsules, list_events, replay, rerun, send_version, submit, upload_code, videos)
+                              list_audit, list_capsules, list_events, local_package, replay, rerun, send_version, submit, upload_code, videos)
+from handoff import a2a as agents
 from handoff import videos as video_index
 
 
@@ -191,6 +192,60 @@ def create_app(services: Services) -> FastAPI:
     def upload(capsule_key: str, body: UploadBody, x_tenant: str | None = Header(default=None)) -> dict:
         """개발팀 수정: a .py or .ipynb, mapped onto the package, run and explained against that code."""
         return _step(lambda tenant: upload_code(services, capsule_key, tenant, filename=body.filename, content=body.content, by=body.by), x_tenant)
+
+    @app.get("/v1/capsules/{capsule_key}/local-package")
+    def local_zip(capsule_key: str, version: str | None = None, variant: str | None = None, x_tenant: str | None = Header(default=None)):
+        """로컬 실행 패키지 (esmini): scenario, this version's code (variant: as_is | suggestion | upload:<id>), run scripts, README."""
+        from handoff.localpkg import PackageError
+
+        try:
+            name, blob = local_package(services, capsule_key, x_tenant or services.settings.tenant, version=version, variant=variant)
+        except PackageError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except MissingCapsule as exc:
+            raise HTTPException(status_code=404, detail="capsule not found") from exc
+        except NotWaiting as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return Response(blob, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
+    # ---------------------------------------------------------------- A2A (handoff/a2a.py)
+
+    @app.get("/v1/a2a/agents")
+    def a2a_agents(request: Request) -> dict:
+        base = str(request.base_url)
+        return {"agents": [agents.agent_card(a, base) | {"card_url": f"/v1/a2a/{a}/.well-known/agent.json"} for a in agents.AGENTS]}
+
+    @app.get("/v1/a2a/{agent}/.well-known/agent.json")
+    def a2a_card(agent: str, request: Request) -> dict:
+        if agent not in agents.AGENTS:
+            raise HTTPException(status_code=404, detail="no such agent")
+        return agents.agent_card(agent, str(request.base_url))
+
+    @app.post("/v1/a2a/{agent}")
+    async def a2a_rpc(agent: str, request: Request, x_tenant: str | None = Header(default=None)) -> JSONResponse:
+        """JSON-RPC 2.0: tasks/send (skill in a data part) and tasks/get. Errors come back as JSON-RPC errors."""
+        if agent not in agents.AGENTS:
+            raise HTTPException(status_code=404, detail="no such agent")
+        try:
+            body = json.loads(await request.body() or b"null")
+        except ValueError:
+            return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": agents.JSONRPC_PARSE, "message": "parse error"}})
+        from starlette.concurrency import run_in_threadpool
+
+        return JSONResponse(await run_in_threadpool(agents.handle, services, x_tenant or services.settings.tenant, agent, body))
+
+    @app.get("/v1/capsules/{capsule_key}/a2a/tasks")
+    def a2a_tasks(capsule_key: str, x_tenant: str | None = Header(default=None)) -> dict:
+        return {"capsule_key": capsule_key, "agents": {a: {"name": agents.AGENTS[a]["name"], "card_url": f"/v1/a2a/{a}/.well-known/agent.json"} for a in agents.AGENTS},
+                "tasks": agents.list_tasks(services, x_tenant or services.settings.tenant, capsule_key)}
+
+    @app.get("/v1/a2a/tasks/{task_id}/artifacts/{name}")
+    def a2a_artifact(task_id: str, name: str, x_tenant: str | None = Header(default=None)):
+        found = agents.artifact(services, x_tenant or services.settings.tenant, task_id, name)
+        if found is None:
+            raise HTTPException(status_code=404, detail="artifact not found")
+        data, media = found
+        return Response(data, media_type=media, headers={"Content-Disposition": f'attachment; filename="{task_id}_{name}"'})
 
     @app.get("/v1/capsules/{capsule_key}/videos")
     def case_videos(capsule_key: str, x_tenant: str | None = Header(default=None)) -> dict:

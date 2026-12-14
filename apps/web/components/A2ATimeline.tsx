@@ -13,8 +13,8 @@ const WHO: Record<string, { name: string; team: string; tone: string }> = {
 };
 
 const KIND: Record<string, string> = {
-  "a2a.handoff": "A2A 인계 봉투 (의심 + 증거)",
-  "a2a.hypothesis": "A2A 가설 봉투 (실험 결과)",
+  "a2a.handoff": "조사 에이전트 인계 메모 (의심 + 증거)",
+  "a2a.hypothesis": "재현 에이전트 가설 메모 (실험 결과)",
   analysis: "AI 분석 결과",
   version: "새 코드 버전",
   rerun: "재실행 결과",

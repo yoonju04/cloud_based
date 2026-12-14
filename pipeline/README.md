@@ -236,7 +236,7 @@ The prompt was written while looking at the 7 fixtures. The 18 captures (not in 
 | `openai` | `OPENAI_API_KEY`, optional `OPENAI_BASE_URL`, `OPENAI_MODEL` | Chat Completions |
 
 ```bash
-HANDOFF_LLM_PROVIDER=bedrock BEDROCK_MODEL_ID=global.anthropic.claude-opus-5-5 AWS_REGION=us-east-2 \
+HANDOFF_LLM_PROVIDER=bedrock BEDROCK_MODEL_ID=global.anthropic.claude-opus-4-6-v1 BEDROCK_MAX_RPM=5 AWS_REGION=us-east-2 \
   python -m handoff.cli eval --provider bedrock
 ```
 

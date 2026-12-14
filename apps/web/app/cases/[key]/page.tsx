@@ -131,6 +131,13 @@ function Case({ id, account }: { id: string; account: Account }) {
     } catch (e) { setActionError(e instanceof Error ? e.message : "재실행하지 못했어요"); } finally { setBusy(false); }
   }
 
+  // An agent button takes the user to a tab: bring the tabs into view, and move the panel out of the way where it covers the page.
+  function go(t: Tab) {
+    setTab(t);
+    if (window.innerWidth <= 1100) setAgent(false);
+    window.requestAnimationFrame(() => document.querySelector(".ct-tabs")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
+
   return (
     <div className="cs">
       <div className="cs-main">
@@ -191,10 +198,10 @@ function Case({ id, account }: { id: string; account: Account }) {
       <AgentChat caseKey={view.capsule_key} role={account.role} open={agent} onOpen={() => setAgent(true)} onClose={() => setAgent(false)}
         turnKey={view.stage.state + ":" + (flow?.current ?? "")}
         onAction={(act) => {
-          if (act === "apply") { setTab("code"); setApplyAsk((n) => n + 1); }
-          else if (act === "rerun") rerun();
-          else if (act === "code") setTab(account.role === "dev" ? "code" : "changes");
-          else if (act === "replay") setTab("replay");
+          if (act === "apply") { go("code"); setApplyAsk((n) => n + 1); }
+          else if (act === "rerun") { go(account.role === "test" ? "verify" : "rerun"); rerun(); }
+          else if (act === "code") go(account.role === "dev" ? "code" : "changes");
+          else if (act === "replay") go("replay");
         }} />
     </div>
   );
@@ -301,9 +308,64 @@ function Conditions({ flow }: { flow: Flow }) {
   );
 }
 
+type ExperimentRow = { test: string; result: string; means: string; key: boolean };
+
+/** Analyses stored before the experiment rows existed carry only sentences: split those the same way. */
+function experimentRows(a: Analysis): ExperimentRow[] {
+  if (a.experiments) return a.experiments;
+  return a.proofs.map((p) => {
+    const [head, tail] = p.split(/ → | — /);
+    const m = /^(.*?)(\d+번 중 \d+번 충돌|제동 요청 [\d.]+초)$/.exec(head.replace(/ 다시 돌리면 | 다시 넣으면 /, " "));
+    return m ? { test: m[1].trim(), result: m[2], means: (tail ?? "").replace(/이에요$|해요.*$/, "").replace(/^이 조건이 /, ""), key: /결정적/.test(tail ?? "") }
+      : { test: p, result: "", means: "", key: false };
+  });
+}
+
+function decisiveOf(a: Analysis): string[] {
+  if (a.decisive) return a.decisive;
+  const m = /결정적인 조건은 (.+?)이에요/.exec(a.cause.text);
+  return m ? [m[1]] : [];
+}
+
+const SIGNAL_NAME: Record<string, string> = { request: "가속 요청", gap: "앞차와의 간격" };
+const sec = (v: number | null | undefined) => (v == null ? "-" : v.toFixed(2) + "초");
+
+/** The few facts to read first: what happened, where the runs part, what decides it. */
+function AnalysisSummary({ a }: { a: Analysis }) {
+  const { local, sil } = a.kpi;
+  const decisive = decisiveOf(a);
+  return (
+    <>
+      <div className="an-head">{a.headline}</div>
+      <div className="an-tiles">
+        <div className="an-tile">
+          <span className="k">결과</span>
+          <span><span className={"s-pill " + (sil.verdict === "PASS" ? "success" : "danger")}>SIL {sil.verdict}</span> {sil.collision ? sec(sil.contact_s) + " 충돌 · " + sil.contact_speed_mps + " m/s" : "최소 " + sil.min_gap_m + " m"}</span>
+          <span className="faint">로컬 {local.verdict} · {local.collision ? sec(local.contact_s) + " 충돌" : "최소 " + local.min_gap_m + " m"}</span>
+        </div>
+        <div className="an-tile">
+          <span className="k">처음 갈라짐</span>
+          {a.divergence ? <>
+            <b>{sec(a.divergence.t)}</b>
+            <span className="faint">{SIGNAL_NAME[a.divergence.signal] ?? a.divergence.signal} · 로컬 {a.divergence.local} / SIL {a.divergence.sil}</span>
+          </> : <span className="faint">없음</span>}
+        </div>
+        <div className="an-tile">
+          <span className="k">원인</span>
+          <span><span className="s-pill warning">{causeName(a.cause.kind)}</span></span>
+          <span className="faint">{decisive.length ? "결정적: " + decisive.join(", ") : "결정적 조건 없음"}</span>
+        </div>
+      </div>
+    </>
+  );
+}
+
 function AnalysisView({ flow }: { flow: Flow }) {
   const [at, setAt] = useState(flow.analyses.length - 1);
   const a = flow.analyses[Math.min(at, flow.analyses.length - 1)];
+  const s = a.suggestion;
+  const rows = experimentRows(a);
+  const { local, sil } = a.kpi;
   return (
     <div className="an">
       {flow.analyses.length > 1 && (
@@ -311,35 +373,67 @@ function AnalysisView({ flow }: { flow: Flow }) {
           {flow.analyses.map((x, i) => <button key={i} className={"s-btn small" + (i === at ? " primary" : "")} onClick={() => setAt(i)}>{x.version}</button>)}
         </div>
       )}
-      <div className="an-head">{a.headline}</div>
-      {a.narrative && <p style={{ margin: "6px 0 0" }}>{a.narrative}</p>}
-      <h3 className="s-sub">타임라인</h3>
-      <ul className="an-list">{a.timeline.map((l, i) => <li key={i}>{l}</li>)}</ul>
-      <h3 className="s-sub">원인</h3>
-      <p style={{ margin: 0 }}><span className="s-pill warning">{causeName(a.cause.kind)}</span> {a.cause.text}</p>
-      {a.proofs.length > 0 && <><h3 className="s-sub">실험</h3><ul className="an-list">{a.proofs.map((l, i) => <li key={i}>{l}</li>)}</ul></>}
-      {a.suspect && (
+      <AnalysisSummary a={a} />
+
+      {(s || a.suspect) && (
         <>
-          <h3 className="s-sub">의심 코드</h3>
-          <p className="mono" style={{ margin: 0 }}>{a.suspect.path} · {a.suspect.symbol} · L{a.suspect.lines.join(", L")}</p>
+          <h3 className="s-sub">수정 제안 {s && <SuggestionPills s={s} />}</h3>
+          <div className="an-fix">
+            {s ? <><code>{s.name}</code> <span className="mono">{s.from} → <b>{s.to}</b></span></> : <code>{a.suspect!.symbol}</code>}
+            {a.suspect && <span className="faint mono">{a.suspect.path.split("/").at(-1)} · L{a.suspect.lines.join(", L")}</span>}
+          </div>
+          {s && (
+            <details className="an-more">
+              <summary>이유 · 변경 줄</summary>
+              <p>{s.why}</p>
+              <pre className="s-pre diff" title={s.verified}>{diffLines(s.patch)}</pre>
+            </details>
+          )}
         </>
       )}
-      {a.suggestion && (
+
+      <h3 className="s-sub">로컬 vs SIL</h3>
+      <table className="s-table boxed an-cmp">
+        <thead><tr><th /><th>로컬</th><th>SIL</th></tr></thead>
+        <tbody>
+          {a.divergence && <tr><td>{SIGNAL_NAME[a.divergence.signal] ?? a.divergence.signal} <span className="faint">({sec(a.divergence.t)})</span></td><td className="mono">{a.divergence.local}</td><td className="mono">{a.divergence.sil}</td></tr>}
+          <tr><td>제동 요청</td><td>{sec(local.brake_request_s)}</td><td>{sec(sil.brake_request_s)}</td></tr>
+          {a.onset && <tr><td>감속 시작</td><td>{sec(a.onset.local)}</td><td>{sec(a.onset.sil)}</td></tr>}
+          <tr><td>결과</td><td>{local.collision ? sec(local.contact_s) + " 충돌" : "최소 " + local.min_gap_m + " m"}</td><td>{sil.collision ? sec(sil.contact_s) + " 충돌 · " + sil.contact_speed_mps + " m/s" : "최소 " + sil.min_gap_m + " m"}</td></tr>
+        </tbody>
+      </table>
+
+      {rows.length > 0 && (
         <>
-          <h3 className="s-sub">제안 <SuggestionPills s={a.suggestion} /></h3>
-          <p style={{ margin: "0 0 6px" }}>{a.suggestion.why}</p>
-          <pre className="s-pre diff" title={a.suggestion.verified}>{diffLines(a.suggestion.patch)}</pre>
+          <h3 className="s-sub">실험</h3>
+          <table className="s-table boxed">
+            <thead><tr><th>실험</th><th>결과</th><th>의미</th></tr></thead>
+            <tbody>
+              {rows.map((r, i) => (
+                <tr key={i}><td>{r.test}</td><td>{r.result}</td><td>{r.means && <span className={"s-pill " + (r.key ? "warning" : "neutral")}>{r.means}</span>}</td></tr>
+              ))}
+            </tbody>
+          </table>
         </>
       )}
+
       {a.alternatives.length > 0 && (
         <>
           <h3 className="s-sub">다른 후보</h3>
           <table className="s-table boxed">
             <thead><tr><th>변경</th><th>SIL</th></tr></thead>
-            <tbody>{a.alternatives.map((x, i) => <tr key={i}><td className="mono">{x.path.split("/").at(-1)} {x.name} → {x.to}</td><td><span className={"s-pill " + (x.passes ? "success" : "danger")}>{x.passes ? "PASS" : "FAIL"}</span> <span className="faint">{kpiText(x.sil)}</span></td></tr>)}</tbody>
+            <tbody>{a.alternatives.map((x, i) => <tr key={i}><td className="mono">{x.name} → {x.to} <span className="faint">{x.path.split("/").at(-1)}</span></td><td><span className={"s-pill " + (x.passes ? "success" : "danger")}>{x.passes ? "PASS" : "FAIL"}</span> <span className="faint">{kpiText(x.sil)}</span></td></tr>)}</tbody>
           </table>
         </>
       )}
+
+      <details className="an-more">
+        <summary>설명 전문</summary>
+        {a.narrative && <p>{a.narrative}</p>}
+        <p>{a.cause.text}</p>
+        <ul className="an-list">{a.timeline.map((l, i) => <li key={i}>{l}</li>)}</ul>
+        <p className="faint">근거: {a.evidence_from} · {a.author}</p>
+      </details>
     </div>
   );
 }
@@ -810,8 +904,7 @@ function VerifyTab({ view, runs, vids, account, onRerun, busy, onDone }: {
         {a && (
           <section className="s-card">
             <h2>AI 분석</h2>
-            <div className="an-head">{a.headline}</div>
-            <p style={{ margin: "6px 0 0" }}><span className="s-pill warning">{causeName(a.cause.kind)}</span> {a.cause.text}</p>
+            <AnalysisSummary a={a} />
           </section>
         )}
       </div>

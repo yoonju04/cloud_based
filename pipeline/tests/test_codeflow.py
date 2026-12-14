@@ -77,6 +77,9 @@ def test_a_fix_that_does_not_help_loops_back_and_the_suggested_one_passes(case):
     assert [r["verdict"] for r in after["flow"]["reruns"]] == ["FAIL", "FAIL"]
     again = after["flow"]["analyses"][-1]
     assert again["version"] == "v2" and any("제동 시점을 바꾸지 못했어요" in p for p in again["proofs"])
+    # The same experiments as rows for the page: one per sentence, the v2 one marked as what matters.
+    assert len(again["experiments"]) == len(again["proofs"]) and again["onset"]["sil"] is not None
+    assert {"test": "v2 변경 후 재실행", "means": "다른 곳이 원인", "key": True}.items() <= again["experiments"][-1].items()
 
     files = client.get(f"/v1/capsules/{key}/code").json()["files"]
     fix = codeflow.with_constant(files[again["suggestion"]["path"]], again["suggestion"]["name"], again["suggestion"]["to"])

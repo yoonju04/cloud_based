@@ -44,6 +44,8 @@ export type Analysis = {
   suggestion: Suggestion | null;
   alternatives: { path: string; name: string; to: string; passes: boolean; sil: Kpi }[];
   kpi: { local: Kpi; sil: Kpi }; narrative?: string;
+  // Added later; older analyses have only the sentences above.
+  experiments?: { test: string; result: string; means: string; key: boolean }[]; decisive?: string[]; onset?: { local: number | null; sil: number | null };
 };
 
 export type CodeVersion = { version: string; commit: string; label: string; patch: string; changed: { path: string; lines: number[] }[]; by: string; why: string; at: string; based_on?: string; origin?: string };

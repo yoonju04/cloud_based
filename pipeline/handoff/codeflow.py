@@ -270,18 +270,25 @@ def analyse(flow: dict, capsule: Capsule, *, experiments: dict | None = None, re
     else:
         kind, cause = "unsafe_pass", "통과는 했지만 이유 없는 조기 제동이라 안전한 통과가 아니에요."
 
-    proofs = []
+    # Each experiment as a sentence (proofs) and as a row the page can lay out (experiments).
+    proofs, rows = [], []
     if ideal_ev.get("verdict") and ideal.get("status") != "waiting_for_approval":
         proofs.append(f"이상 조건 재실행({ideal_ev.get('simulator', '')}): {ideal_ev['verdict']}, 최소 간격 {ideal_ev.get('min_gap_m')} m")
+        rows.append({"test": "SIL 조건 없이 테스트팀 시뮬레이터로 재실행", "result": f"{ideal_ev['verdict']} · 최소 간격 {ideal_ev.get('min_gap_m')} m",
+                     "means": "시뮬레이터 차이" if ideal_ev["verdict"] == "FAIL" else "조건 탓", "key": ideal_ev["verdict"] == "FAIL"})
     for d in clears:
         proofs.append(f"{d['label']}만 빼고 다시 돌리면 {d['runs']}번 중 {d['collided']}번 충돌 → 이 조건이 결정적이에요")
+        rows.append({"test": f"{d['label']}만 빼고 재실행", "result": f"{d['runs']}번 중 {d['collided']}번 충돌", "means": "결정적 조건", "key": True})
     if replay.get("brake_request_s") is not None:
         same = replay["brake_request_s"] == replay["recorded_brake_request_s"]
         proofs.append(f"같은 입력을 이 코드에 다시 넣으면 제동 요청 {replay['brake_request_s']}초" + (" — SIL과 똑같이 판단해요(코드가 다르게 돈 게 아님)" if same else f" — SIL 기록 {replay['recorded_brake_request_s']}초와 달라요"))
+        rows.append({"test": "SIL 입력을 개발자 코드에 그대로 재생", "result": f"제동 요청 {replay['brake_request_s']}초",
+                     "means": "SIL과 같은 판단" if same else f"SIL 기록 {replay['recorded_brake_request_s']}초와 다름", "key": not same})
     if rerun is not None and rerun.get("previous"):
         prev = rerun["previous"]
         if prev.get("brake_request_s") == sil["brake_request_s"]:
             proofs.append(f"{version}에서 바꾼 부분은 제동 시점을 바꾸지 못했어요(SIL 제동 요청 {fmt_s(sil['brake_request_s'])} 그대로). 제동은 다른 곳에서 막혀 있어요.")
+            rows.append({"test": f"{version} 변경 후 재실행", "result": f"SIL 제동 요청 {fmt_s(sil['brake_request_s'])} 그대로", "means": "다른 곳이 원인", "key": True})
 
     suspect, suggestion = None, None
     if best is not None:
@@ -309,6 +316,7 @@ def analyse(flow: dict, capsule: Capsule, *, experiments: dict | None = None, re
         "headline": headline, "timeline": lines, "divergence": div, "conditions": conditions, "cause": {"kind": kind, "text": cause},
         "proofs": proofs, "suspect": suspect, "suggestion": suggestion, "alternatives": others,
         "kpi": {"local": local, "sil": sil},
+        "experiments": rows, "decisive": [d["label"] for d in clears], "onset": {"local": on_l, "sil": on_s},
     }
 
 

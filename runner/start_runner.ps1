@@ -1,4 +1,4 @@
-# Starts the CARLA runner in the background (no window). Settings: runner\runner.env.local (not in git).
+﻿# Starts the CARLA runner in the background (no window). Settings: runner\runner.env.local (not in git).
 #   .\runner\start_runner.ps1            start (or say it is already running)
 #   .\runner\stop_runner.ps1             stop
 $ErrorActionPreference = "Stop"

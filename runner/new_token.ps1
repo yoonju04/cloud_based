@@ -1,4 +1,4 @@
-# Makes runner\runner.env.local with a new random runner token (printed nowhere).
+﻿# Makes runner\runner.env.local with a new random runner token (printed nowhere).
 # The API server needs the same HANDOFF_RUNNER_TOKEN (the PC preview reads this file; on AWS it is a Secrets Manager value).
 param([string]$Api = "http://127.0.0.1:8089", [string]$Python = "", [string]$CarlaExe = "C:\Users\omen\Downloads\CARLA_0.9.16\CarlaUE4.exe", [switch]$Force)
 $EnvFile = Join-Path $PSScriptRoot "runner.env.local"

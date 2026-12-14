@@ -8,6 +8,7 @@ import { Replay, type Mark } from "../../../components/Replay";
 import { CodePane, withConstant } from "../../../components/CodePane";
 import { A2ATimeline } from "../../../components/A2ATimeline";
 import { SimVideos, type VideoSlot } from "../../../components/SimVideos";
+import { AgentChat } from "../../../components/AgentChat";
 import { HOME, type Account } from "../../../lib/account";
 import { downloadText, downloadZip } from "../../../lib/download";
 import {
@@ -19,10 +20,10 @@ import {
 type StepState = "done" | "now" | "todo";
 type Owner = "dev" | "test" | "ai" | "result";
 type Step = { label: string; owner: Owner; state: StepState; note: string };
-type Tab = "overview" | "code" | "replay" | "rerun";
+type Tab = "overview" | "code" | "replay" | "rerun" | "activity";
 
 const OWNER_NAME: Record<Owner, string> = { dev: "개발팀", test: "테스트팀", ai: "AI", result: "결과" };
-const TABS: [Tab, string][] = [["overview", "개요"], ["code", "코드"], ["replay", "리플레이"], ["rerun", "재실행"]];
+const TABS: [Tab, string][] = [["overview", "개요"], ["code", "코드"], ["replay", "리플레이"], ["rerun", "재실행"], ["activity", "활동"]];
 
 function buildSteps(view: CapsuleView): Step[] {
   const s = view.stage;
@@ -53,11 +54,12 @@ export default function CasePage() {
 
 /** The agent panel stays open or closed across cases. */
 function useAgentOpen(): [boolean, (open: boolean) => void] {
-  const [open, setState] = useState(true);
+  const [open, setState] = useState(false);
+  useEffect(() => { setState(window.localStorage.getItem("case.agent") === "1" && window.innerWidth > 1100); }, []);
   useEffect(() => {
-    const saved = window.localStorage.getItem("case.agent");
-    setState(saved ? saved === "1" : window.innerWidth > 1280);  // on a narrow screen it covers the page, so it starts closed
-  }, []);
+    document.body.classList.toggle("agent-open", open);
+    return () => document.body.classList.remove("agent-open");
+  }, [open]);
   const set = (value: boolean) => { setState(value); window.localStorage.setItem("case.agent", value ? "1" : "0"); };
   return [open, set];
 }
@@ -124,7 +126,7 @@ function Case({ id, account }: { id: string; account: Account }) {
   }
 
   return (
-    <div className={"cs" + (agent ? " agent-open" : "")}>
+    <div className="cs">
       <div className="cs-main">
         <p style={{ margin: "0 0 6px" }}><Link className="faint" href={HOME[account.role]}>← 작업함</Link></p>
         <div className="s-titlerow">
@@ -134,7 +136,7 @@ function Case({ id, account }: { id: string; account: Account }) {
           <span className="s-spacer" />
           {devNow && shown !== "code" && <button className="s-btn primary small" onClick={() => setTab("code")}>코드 수정</button>}
           {testNow && <button className="s-btn primary small" data-testid="rerun-top" disabled={busy} onClick={rerun}>{busy ? "돌리는 중…" : flow?.current + " 재실행"}</button>}
-          {!agent && <button className="s-btn small" onClick={() => setAgent(true)}>✦ 에이전트</button>}
+          <button className={"s-btn small" + (agent ? " on" : "")} onClick={() => setAgent(!agent)}>✦ 에이전트에게 묻기</button>
         </div>
         <p className="faint mono cs-meta">
           {caseName(view)}{flow ? " · " + flow.current : ""}
@@ -171,64 +173,18 @@ function Case({ id, account }: { id: string; account: Account }) {
           <CodeTab view={view} account={account} onDone={done} now={!passed && view.stage.index === 3} applyAsk={applyAsk} onApplied={() => setApplyAsk(0)} />
         </div>
         {shown === "replay" && <ReplayTab view={view} runs={runs} vids={vids} />}
+        {shown === "activity" && <section className="s-card"><A2ATimeline audit={audit} /></section>}
         {shown === "rerun" && <RerunTab view={view} runs={runs} vids={vids} account={account} onRerun={rerun} busy={busy} onDone={done} now={!passed && view.stage.index === 4} />}
       </div>
 
-      {agent && (
-        <AgentPanel view={view} audit={audit} account={account} devNow={devNow} onClose={() => setAgent(false)}
-          onOpenCode={() => setTab("code")}
-          onApply={() => { setTab("code"); setApplyAsk((n) => n + 1); }} />
-      )}
+      <AgentChat caseKey={view.capsule_key} role={account.role} open={agent} onOpen={() => setAgent(true)} onClose={() => setAgent(false)}
+        turnKey={view.stage.state + ":" + (flow?.current ?? "")}
+        onAction={(act) => {
+          if (act === "apply") { setTab("code"); setApplyAsk((n) => n + 1); }
+          else if (act === "rerun") rerun();
+          else if (act === "code" || act === "replay") setTab(act);
+        }} />
     </div>
-  );
-}
-
-/* ───────────────────────── agent panel ───────────────────────── */
-
-function AgentPanel({ view, audit, account, devNow, onClose, onOpenCode, onApply }: {
-  view: CapsuleView; audit: AuditEntry[]; account: Account; devNow: boolean; onClose: () => void; onOpenCode: () => void; onApply: () => void;
-}) {
-  const flow = view.flow;
-  const a = flow?.analyses.at(-1);
-  const analysing = view.stage.index === 2 && view.stage.state !== "passed";
-  return (
-    <aside className="ag" aria-label="AI 에이전트">
-      <div className="ag-head">
-        <b>✦ AI 에이전트</b>
-        <span className={"ag-state" + (analysing ? " busy" : "")}>{analysing ? (view.stage.state === "failed" ? "분석 실패" : "분석 중") : "대기"}</span>
-        <span className="s-spacer" />
-        <button className="s-btn ghost small" aria-label="에이전트 닫기" onClick={onClose}>✕</button>
-      </div>
-
-      <div className="ag-body">
-        {a ? (
-          <div className="ag-card">
-            <div className="ag-k">{a.version} 분석 · {formatTime(a.at)}</div>
-            <div className="ag-headline">{a.headline}</div>
-            <div className="ag-pills">
-              <span className="s-pill warning">{causeName(a.cause.kind)}</span>
-              {a.suggestion && <SuggestionPills s={a.suggestion} />}
-            </div>
-            {a.suspect && (
-              <button className="ag-link mono" onClick={onOpenCode}>{a.suspect.path.split("/").at(-1)} · {a.suspect.symbol} · L{a.suspect.lines.join(", L")}</button>
-            )}
-            {a.suggestion && (
-              <pre className="s-pre diff ag-diff">{diffLines(a.suggestion.patch.split("\n").filter((l) => /^[+-][^+-]/.test(l)).join("\n"))}</pre>
-            )}
-            <div className="ag-actions">
-              {devNow && a.suggestion && <button className="s-btn primary small" onClick={onApply}>제안 적용</button>}
-              <button className="s-btn small" onClick={onOpenCode}>코드 열기</button>
-            </div>
-          </div>
-        ) : (
-          <div className="ag-card"><div className="muted">{analysing ? "SIL 기록과 로컬 실행을 비교하는 중…" : "분석 결과 없음"}</div></div>
-        )}
-
-        <div className="ag-sec">활동</div>
-        <A2ATimeline audit={audit} />
-      </div>
-      <div className="ag-foot faint">{account.team} · {account.name}</div>
-    </aside>
   );
 }
 

@@ -105,7 +105,7 @@ export function AgentChat({ caseKey, role, open, onOpen, onClose, onAction, turn
             <div key={i} className={"agx-msg " + m.role}>
               {m.role === "assistant" && <span className="agx-av" aria-hidden>✦</span>}
               <div className="agx-bubble-wrap">
-                <div className="agx-bubble">{m.content}</div>
+                <div className="agx-bubble">{m.role === "assistant" ? inline(m.content) : m.content}</div>
                 {m.role === "assistant" && m.actions && m.actions.length > 0 && i === msgs.length - 1 && (
                   <div className="agx-acts">
                     {m.actions.map((a, j) => (
@@ -137,8 +137,25 @@ export function AgentChat({ caseKey, role, open, onOpen, onClose, onAction, turn
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(text); } }} />
           <button className="s-btn primary small" type="submit" disabled={busy || !text.trim()} aria-label="보내기">↑</button>
         </form>
-        <div className="agx-foot faint">{model === "mock" ? "규칙 기반 응답 (모델 미연결)" : model ? model : " "}</div>
+        <div className="agx-foot faint">{modelName(model)}</div>
       </aside>
     </>
   );
+}
+
+/** Models write **bold** and `code`; the bubble shows them as such, and nothing else of markdown. */
+function inline(text: string) {
+  return text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g).map((part, i) =>
+    part.startsWith("**") && part.endsWith("**") && part.length > 4 ? <b key={i}>{part.slice(2, -2)}</b>
+      : part.startsWith("`") && part.endsWith("`") && part.length > 2 ? <code key={i}>{part.slice(1, -1)}</code>
+        : part);
+}
+
+/** "global.anthropic.claude-opus-4-6-v1" reads as "Claude Opus 4.6 · Bedrock". */
+function modelName(model: string) {
+  if (!model) return " ";
+  if (model === "mock") return "규칙 기반 응답 (모델 미연결)";
+  const m = /claude-([a-z]+)-(\d+)-(\d+)/.exec(model);
+  if (m) return "Claude " + m[1][0].toUpperCase() + m[1].slice(1) + " " + m[2] + "." + m[3] + (model.includes("anthropic.") ? " · Bedrock" : "");
+  return model;
 }

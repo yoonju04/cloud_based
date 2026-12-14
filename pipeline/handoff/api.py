@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
-from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from handoff.convert import capsule_from_sil_run
@@ -16,7 +17,8 @@ from handoff.models import Capsule, Manifest, PairedResult
 from handoff.resources import Services, Settings, build_services
 from handoff.report import markdown
 from handoff.workflow import (MissingCapsule, NotWaiting, RejectedCapsule, add_carla_rerun, add_result, code, code_bundle, decide, get_capsule,
-                              list_audit, list_capsules, list_events, replay, rerun, send_version, submit)
+                              list_audit, list_capsules, list_events, replay, rerun, send_version, submit, upload_code, videos)
+from handoff import videos as video_index
 
 
 class IngestBody(BaseModel):
@@ -40,6 +42,20 @@ class VersionBody(BaseModel):
     by: str = Field(min_length=1, max_length=64)
     why: str = Field(max_length=500)
     files: dict[str, str]
+    source: str | None = Field(default=None, max_length=200)
+
+
+class UploadBody(BaseModel):
+    by: str = Field(min_length=1, max_length=64)
+    filename: str = Field(min_length=1, max_length=200)
+    content: str
+
+
+class RunnerVideoBody(BaseModel):
+    meta: dict
+    run: dict | None = None
+    mp4_base64: str
+    source: str = "carla_runner"
 
 
 class RerunBody(BaseModel):
@@ -54,6 +70,10 @@ class DecisionBody(BaseModel):
 def create_app(services: Services) -> FastAPI:
     app = FastAPI(title="Agentic Failure Handoff", version="0.1.0")
     app.state.services = services
+    try:  # the bundled CARLA runner recordings become the initial data of an empty store
+        video_index.seed_samples(services, services.settings.tenant)
+    except Exception as exc:
+        print(f"video seed skipped: {exc}", flush=True)
 
     @app.get("/health")
     def health() -> dict:
@@ -142,7 +162,7 @@ def create_app(services: Services) -> FastAPI:
     @app.post("/v1/capsules/{capsule_key}/versions")
     def new_version(capsule_key: str, body: VersionBody, x_tenant: str | None = Header(default=None)) -> dict:
         """개발팀 수정: the edited files become the next version and go to the test team."""
-        return _step(lambda tenant: send_version(services, capsule_key, tenant, by=body.by, why=body.why, files=body.files), x_tenant)
+        return _step(lambda tenant: send_version(services, capsule_key, tenant, by=body.by, why=body.why, files=body.files, origin=body.source), x_tenant)
 
     @app.post("/v1/capsules/{capsule_key}/reruns")
     def server_rerun(capsule_key: str, body: RerunBody, x_tenant: str | None = Header(default=None)) -> dict:
@@ -166,6 +186,48 @@ def create_app(services: Services) -> FastAPI:
     def bundle(capsule_key: str, version: str | None = None, x_tenant: str | None = Header(default=None)) -> dict:
         """The code of a version for handoff.rerun_local on the test PC."""
         return _step(lambda tenant: code_bundle(services, capsule_key, tenant, version), x_tenant)
+
+    @app.post("/v1/capsules/{capsule_key}/uploads")
+    def upload(capsule_key: str, body: UploadBody, x_tenant: str | None = Header(default=None)) -> dict:
+        """개발팀 수정: a .py or .ipynb, mapped onto the package, run and explained against that code."""
+        return _step(lambda tenant: upload_code(services, capsule_key, tenant, filename=body.filename, content=body.content, by=body.by), x_tenant)
+
+    @app.get("/v1/capsules/{capsule_key}/videos")
+    def case_videos(capsule_key: str, x_tenant: str | None = Header(default=None)) -> dict:
+        """Recorded CARLA / esmini videos that ran exactly each version's code."""
+        return _step(lambda tenant: videos(services, capsule_key, tenant), x_tenant)
+
+    @app.post("/v1/videos")
+    def runner_video(body: RunnerVideoBody, x_tenant: str | None = Header(default=None)) -> dict:
+        """A simulator runner (CARLA on the test PC today, a GPU EC2 runner later) uploads what it filmed."""
+        import base64
+
+        tenant = x_tenant or services.settings.tenant
+        try:
+            return video_index.save(services, tenant, mp4=base64.b64decode(body.mp4_base64), meta=body.meta, run=body.run, source=body.source)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/v1/videos/{video_id}")
+    def video_file(video_id: str, request: Request, x_tenant: str | None = Header(default=None)):
+        """S3: redirect to a presigned URL (the browser streams from S3). Other stores: stream with Range support."""
+        entry = video_index.get(services, x_tenant or services.settings.tenant, video_id)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="video not found")
+        store = video_index.store_of(services)
+        if hasattr(store, "presigned_url"):
+            return RedirectResponse(store.presigned_url(entry["object_key"]), status_code=307)
+        data = store.get_bytes(entry["object_key"])
+        size, wanted = len(data), request.headers.get("range")
+        found = re.match(r"bytes=(\d*)-(\d*)", wanted or "")
+        if not found:
+            return Response(data, media_type="video/mp4", headers={"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600"})
+        start = int(found.group(1)) if found.group(1) else max(0, size - int(found.group(2) or 0))
+        end = min(size - 1, int(found.group(2))) if found.group(1) and found.group(2) else size - 1
+        if start >= size:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+        return Response(data[start:end + 1], status_code=206, media_type="video/mp4",
+                        headers={"Content-Range": f"bytes {start}-{end}/{size}", "Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600"})
 
     def _step(action, x_tenant: str | None) -> dict:
         try:

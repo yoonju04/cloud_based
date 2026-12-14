@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { shortSim, type ReplayRun, type ReplayTick } from "../lib/handoff";
+import { SimVideos, type VideoSlot } from "./SimVideos";
 
 const DT = 0.025;
 const CAR_L = 4.5;
@@ -25,7 +26,7 @@ function inPathGap(tick: ReplayTick): number | null {
 export type Mark = { t: number; label: string };
 
 /** Local and cloud SIL (or before and after) on ONE timeline: a top-down replay per run plus signal plots. */
-export function Replay({ runs, marks = [], title }: { runs: ReplayRun[]; marks?: Mark[]; title?: string }) {
+export function Replay({ runs, marks = [], title, videos, videoNote }: { runs: ReplayRun[]; marks?: Mark[]; title?: string; videos?: VideoSlot[]; videoNote?: string }) {
   const end = Math.max(...runs.map((r) => r.ticks.at(-1)?.t ?? 0), 1);
   const contact = runs.map((r) => r.kpi.contact_s).filter((x): x is number => x != null);
   const focus = contact.length ? Math.max(0, Math.min(...contact)) : runs[0]?.kpi.brake_request_s ?? 0;
@@ -55,6 +56,13 @@ export function Replay({ runs, marks = [], title }: { runs: ReplayRun[]; marks?:
   return (
     <div className="rp">
       {title && <div className="rp-title">{title}</div>}
+      {videos && videos.length > 0 && (
+        <>
+          <div className="rp-title">실제 시뮬레이터 영상 <span className="faint" style={{ fontWeight: 400 }}>— 아래 재생 버튼·슬라이더와 같이 움직여요</span></div>
+          <SimVideos slots={videos} t={t} playing={playing} note={videoNote} />
+          <div className="rp-title" style={{ marginTop: 12 }}>위에서 본 리플레이 <span className="faint" style={{ fontWeight: 400 }}>— 기록된 틱 데이터로 그림</span></div>
+        </>
+      )}
       <div className="rp-panels" style={{ gridTemplateColumns: "repeat(" + Math.min(runs.length, 2) + ", minmax(0, 1fr))" }}>
         {runs.map((run, i) => <TopDown key={run.id} run={run} t={t} color={COLORS[i % COLORS.length]} />)}
       </div>

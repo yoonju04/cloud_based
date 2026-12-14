@@ -27,7 +27,8 @@ from handoff.reproduction import EXPERIMENTS, Experiments, check_sil_simulator_r
 from handoff.resources import QUEUE_NAME, Services, object_key
 from handoff.rules import diagnose_capsule
 from handoff.db import CapsuleRecord, CaseFlowRecord, DiagnosisRecord, ExperimentRecord, HypothesisRecord
-from handoff import codeflow
+from handoff import codeflow, render, videos as video_index
+from handoff.upload import UploadError, analyse_upload
 
 MAX_ATTEMPTS = 3
 
@@ -146,6 +147,7 @@ def investigate(services: Services, event: dict) -> dict:
     first = flow["analyses"][-1]
     _say(services, key, tenant, "analysis_agent", "dev_team", "analysis", first["headline"], _analysis_brief(first))
     _step(services, key, tenant, "AnalysisReady", f"v1 · {first['headline']}")
+    _film(services, key, tenant, capsule, flow, "v1")
     return {"capsule_key": key, "status": "diagnosed"}
 
 
@@ -161,6 +163,7 @@ def _start_flow(services: Services, capsule: Capsule, found: dict) -> dict:
     }
     try:
         analysis = codeflow.analyse(flow, capsule, experiments=found)
+        _carla_check(services, capsule, flow, analysis)
     except Exception as exc:  # the case must still say what to do next
         analysis = _fallback_analysis(capsule, f"{type(exc).__name__}: {exc}")
     text = codeflow.narrate(services.provider, analysis)
@@ -168,6 +171,23 @@ def _start_flow(services: Services, capsule: Capsule, found: dict) -> dict:
         analysis["narrative"], analysis["author"] = text, f"{getattr(services.provider, 'name', 'LLM')} (같은 근거로 설명만 작성)"
     flow["analyses"].append(analysis)
     return flow
+
+
+def _carla_check(services: Services, capsule: Capsule, data: dict, analysis: dict) -> None:
+    """Hold the suggestion against a real CARLA run of exactly that code, when the CARLA runner has one."""
+    s = analysis.get("suggestion")
+    if not s:
+        return
+    m = capsule.manifest
+    current = codeflow.sources_of(data)
+    over = codeflow.overrides_with(current, {s["path"]: codeflow.with_constant(current[s["path"]], s["name"], s["to"])})
+    found = video_index.lookup(services, m.tenant_id, m.scenario.key, m.scenario.parameter_value, m.seed, "sil", "carla", video_index.code_sha(over))
+    codeflow.note_carla(analysis, found)
+    for alt in analysis.get("alternatives") or []:
+        over = codeflow.overrides_with(current, {alt["path"]: codeflow.with_constant(current[alt["path"]], alt["name"], alt["to"])})
+        hit = video_index.lookup(services, m.tenant_id, m.scenario.key, m.scenario.parameter_value, m.seed, "sil", "carla", video_index.code_sha(over))
+        if hit:
+            alt["carla"] = {k: hit.get(k) for k in ("verdict", "contact_s", "min_gap_m", "simulator_label", "id")}
 
 
 def _fallback_analysis(capsule: Capsule, why: str) -> dict:
@@ -199,7 +219,7 @@ def _put(record: CaseFlowRecord, data: dict) -> None:
     record.state = data["state"]
 
 
-def send_version(services: Services, key: str, tenant: str, *, by: str, why: str, files: dict[str, str]) -> dict:
+def send_version(services: Services, key: str, tenant: str, *, by: str, why: str, files: dict[str, str], origin: str | None = None) -> dict:
     """The development team's edit becomes the next version and goes to the test team."""
     with _session(services, tenant) as session:
         row, record = _flow(session, key, tenant)
@@ -226,13 +246,57 @@ def send_version(services: Services, key: str, tenant: str, *, by: str, why: str
         data["versions"].append({
             "version": version, "commit": "patch-" + codeflow.digest(patch), "label": why.strip()[:120], "files": edited, "patch": patch,
             "changed": [{"path": p, "lines": codeflow.changed_lines(before[p], s)} for p, s in edited.items()],
-            "by": by, "why": why.strip(), "at": codeflow.now(), "based_on": data["current"],
+            "by": by, "why": why.strip(), "at": codeflow.now(), "based_on": data["current"], "origin": origin or "editor",
         })
         data["current"], data["state"] = version, "rerun"
         _put(record, data)
     _say(services, key, tenant, "dev_team", "test_team", "version", f"{version}: {why.strip()}", {"version": version, "by": by, "patch": patch[:4000]})
     _step(services, key, tenant, "VersionSent", f"{by}: {version} · {why.strip()[:80]}")
     return get_capsule(services, key, tenant)  # type: ignore[return-value]
+
+
+def upload_code(services: Services, key: str, tenant: str, *, filename: str, content: str, by: str) -> dict:
+    """A .py or .ipynb from the development team: mapped onto the package, run, and explained (handoff.upload)."""
+    with _session(services, tenant) as session:
+        row, record = _flow(session, key, tenant)
+        data = dict(record.data)
+        if data["state"] != "dev_fix":
+            raise NotWaiting(f"코드 파일은 개발팀 수정 단계에서 올릴 수 있어요 (지금: {data['state']})")
+        capsule = _load(services, row)
+    m = capsule.manifest
+    find = lambda level, kind, sha: video_index.lookup(services, tenant, m.scenario.key, m.scenario.parameter_value, m.seed, level, kind, sha)  # noqa: E731
+    result = analyse_upload(data, capsule, filename, content, find_video=find)  # outside the session: it runs simulations
+    result["by"] = by
+    with _session(services, tenant) as session:
+        row, record = _flow(session, key, tenant)
+        data = dict(record.data)
+        data["uploads"] = [u for u in data.get("uploads", []) if u["id"] != result["id"]][-4:] + [result]
+        _put(record, data)
+    a = result["analysis"]
+    _say(services, key, tenant, "dev_team", "ai", "code_upload", f"{by}: {result['filename']} 업로드 → {', '.join(sorted({m['path'].split('/')[-1] for m in result['mapping']}))}",
+         {"filename": result["filename"], "kind": result["kind"], "mapping": result["mapping"], "changed": [{k: f[k] for k in ("path", "lines", "symbols", "constants")} for f in result["changed"]]})
+    _say(services, key, tenant, "ai", "dev_team", "upload_analysis", a["headline"],
+         {"kpi": result["kpi"], "explain": a["explain"], "suggestion": {k: (a["suggestion"] or {}).get(k) for k in ("path", "name", "from", "to", "passes")}})
+    return result
+
+
+def videos(services: Services, key: str, tenant: str) -> dict:
+    """Recorded simulator videos per version, found by lookup on the code that version ran (handoff.videos)."""
+    with _session(services, tenant) as session:
+        row = session.get(CapsuleRecord, key)
+        if row is None or row.tenant_id != tenant:
+            raise MissingCapsule(key)
+        record = session.get(CaseFlowRecord, key)
+        scenario = row.manifest["scenario"]
+        value, seed = scenario.get("parameter_value"), int(row.manifest.get("seed", 0))
+        data = record.data if record else {"versions": [{"version": "v1", "files": {}}], "current": "v1"}
+    out = {}
+    for item in data["versions"]:
+        sha = codeflow.code_sha(data, item["version"])
+        find = lambda level, kind: video_index.lookup(services, tenant, scenario["key"], value, seed, level, kind, sha)  # noqa: E731
+        out[item["version"]] = {"code_sha": sha, "sil_carla": find("sil", "carla"), "sil_esmini": find("sil", "esmini"), "local_esmini": find("local", "esmini")}
+    return {"capsule_key": key, "scenario": scenario["key"], "value": value, "seed": seed, "versions": out, "renderer": render.status(key),
+            "note": "모든 실행이 영상을 자동으로 남겨요: CARLA 실행은 CARLA 러너(지금은 테스트 PC)가 찍어 올리고, esmini 영상은 서버가 케이스가 열릴 때와 재실행 뒤마다 같은 코드를 esmini로 다시 돌려 찍어요. 영상은 객체 저장소(AWS에서는 S3)에 있어요."}
 
 
 def rerun(services: Services, key: str, tenant: str, *, by: str) -> dict:
@@ -253,6 +317,8 @@ def rerun(services: Services, key: str, tenant: str, *, by: str) -> dict:
         _close_round(services, data, capsule, result, entry)
         _put(record, data)
     _after_rerun(services, key, tenant, entry, data)
+    _film(services, key, tenant, capsule, data, "v1")  # no-op when v1 was filmed already
+    _film(services, key, tenant, capsule, data, version)
     return get_capsule(services, key, tenant)  # type: ignore[return-value]
 
 
@@ -264,12 +330,16 @@ def add_carla_rerun(services: Services, key: str, tenant: str, run: dict, *, by:
         if data["state"] != "rerun":
             raise NotWaiting(f"지금은 재실행 결과를 받을 단계가 아니에요 ({data['state']})")
         capsule = _load(services, row)
+        clip = run.pop("handoff_video", None) if isinstance(run, dict) else None
         result = codeflow.check_carla_upload(data, capsule, run)
-        entry = _store_rerun(services, row, f"{data['current']}-carla", result, by=by, source="carla_pc")
+        version = data["current"]
+        entry = _store_rerun(services, row, f"{version}-carla", result, by=by, source="carla_pc")
         data["reruns"] = [r for r in data["reruns"] if r["id"] != entry["id"]] + [entry]
         _close_round(services, data, capsule, result, entry)
         _put(record, data)
     _after_rerun(services, key, tenant, entry, data)
+    if clip:
+        _keep_carla_video(services, key, tenant, data, version, clip, run)
     return get_capsule(services, key, tenant)  # type: ignore[return-value]
 
 
@@ -302,6 +372,21 @@ def _close_round(services: Services, data: dict, capsule: Capsule, result: dict,
     data["state"], data["round"] = "dev_fix", data.get("round", 1) + 1
 
 
+def _film(services: Services, key: str, tenant: str, capsule: Capsule, data: dict, version: str) -> None:
+    """esmini videos of a version, made in the background by the server (handoff.render)."""
+    m = capsule.manifest
+
+    def done(made: list[dict]) -> None:
+        _say(services, key, tenant, "video_renderer", "test_team", "video", f"{version} esmini 영상 {len(made)}개 자동 녹화 · 저장소에 올림",
+             {"videos": [{k: v.get(k) for k in ("id", "level", "simulator_label", "verdict", "contact_s", "min_gap_m", "object_key")} for v in made]})
+
+    try:
+        render.schedule(services, tenant, key, scenario=m.scenario.key, value=m.scenario.parameter_value, seed=m.seed, version=version,
+                        overrides=codeflow.overrides_of(data, version), on_done=done)
+    except Exception:
+        pass
+
+
 def _after_rerun(services: Services, key: str, tenant: str, entry: dict, data: dict) -> None:
     sil = entry["kpi"]["sil"]
     gap = f"충돌 {sil['contact_s']}초" if sil["collision"] else f"최소 간격 {sil['min_gap_m']} m"
@@ -310,6 +395,22 @@ def _after_rerun(services: Services, key: str, tenant: str, entry: dict, data: d
         last = data["analyses"][-1]
         _say(services, key, tenant, "analysis_agent", "dev_team", "analysis", last["headline"], _analysis_brief(last))
     _step(services, key, tenant, "RerunDone", f"{entry['version']} {entry['verdict']} · {gap}")
+
+
+def _keep_carla_video(services: Services, key: str, tenant: str, data: dict, version: str, clip: dict, run: dict) -> None:
+    """The video the CARLA runner filmed during the uploaded rerun goes to the store with it."""
+    import base64
+
+    meta = clip.get("meta") or {}
+    try:
+        if meta.get("code_sha") != codeflow.code_sha(data, version):
+            raise ValueError("영상의 코드가 이 버전과 달라요")
+        made = video_index.save(services, tenant, mp4=base64.b64decode(clip["mp4_base64"]), meta=meta, run=run, source="carla_runner",
+                                capsule_key=key, version=version)
+        _say(services, key, tenant, "carla_runner", "test_team", "video", f"{version} CARLA 재실행 영상 저장 ({made['simulator_label']}, {made['verdict']})",
+             {k: made.get(k) for k in ("id", "object_key", "verdict", "contact_s", "min_gap_m", "duration_s", "bytes")})
+    except Exception as exc:
+        _say(services, key, tenant, "carla_runner", "test_team", "video", f"{version} CARLA 영상을 저장하지 못했어요: {exc}", None)
 
 
 def replay(services: Services, key: str, tenant: str) -> dict:

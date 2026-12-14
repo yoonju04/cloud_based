@@ -182,9 +182,11 @@ def decisive(experiments: dict) -> list[dict]:
 
 # ---------------------------------------------------------------- candidate search (the suggestion is tried before it is shown)
 
-def try_candidates(flow: dict, scenario: str, value: float, seed: int) -> list[dict]:
-    current = sources_of(flow)
-    base_over = overrides_of(flow)
+def try_candidates(flow: dict, scenario: str, value: float, seed: int, *, current: dict[str, str] | None = None) -> list[dict]:
+    """Each candidate on top of the current version's code, or on top of 'current' (an uploaded file)."""
+    current = current or sources_of(flow)
+    base = base_sources()
+    base_over = {p: s for p, s in current.items() if s != base[p]}
     jobs, tried = [], []
     for i, cand in enumerate(CANDIDATES):
         found = constant(current[cand["path"]], cand["name"])
@@ -375,6 +377,27 @@ def check_carla_upload(flow: dict, capsule: Capsule, run: dict) -> dict:
     if problems:
         raise ValueError(" / ".join(problems))
     return {"version": version, "kpi": {"sil": kpi(run)}, "ticks": {"sil": run["ticks"]}, "simulator": run["simulator"], "realism": {"sil": run["realism"]}}
+
+
+def overrides_with(current: dict[str, str], changes: dict[str, str]) -> dict[str, str]:
+    base = base_sources()
+    return {p: src for p, src in {**current, **changes}.items() if src != base[p]}
+
+
+def note_carla(analysis: dict, found: dict | None) -> None:
+    """A real CARLA run of the suggested code outranks the Python world's pre-run."""
+    s = analysis.get("suggestion")
+    if not s or not found:
+        return
+    s["carla"] = {k: found.get(k) for k in ("verdict", "contact_s", "contact_speed_mps", "min_gap_m", "simulator_label", "id", "seeded")}
+    file = s["path"].split("/")[-1]
+    if found.get("verdict") == "FAIL":
+        s["verified"] += (f" 그런데 같은 코드를 실제 {found['simulator_label']}에서 돌린 녹화는 {found['contact_s']}초에 충돌(FAIL)이에요. "
+                          "Python 월드의 PASS는 여유가 작아서 실제 차량 동역학에서는 버티지 못했어요. 이 변경만으로 고쳐졌다고 보면 안 돼요.")
+        analysis["headline"] = f"{file}의 {s['name']}를 {s['from']} → {s['to']}로 바꾸면 Python 월드에서는 통과하지만, 실제 CARLA에서는 아직 충돌해요 — 이것만으로는 부족해요"
+        analysis.setdefault("proofs", []).append(f"CARLA 러너 녹화: {s['name']}={s['to']} 코드도 {found['contact_s']}초에 충돌 (상대속도 {found.get('contact_speed_mps')} m/s)")
+    else:
+        s["verified"] += f" 같은 코드의 실제 {found['simulator_label']} 녹화도 PASS(최소 간격 {found.get('min_gap_m')} m)예요."
 
 
 def code_sha(flow: dict, version: str) -> str:

@@ -46,7 +46,38 @@ export type Analysis = {
   kpi: { local: Kpi; sil: Kpi }; narrative?: string;
 };
 
-export type CodeVersion = { version: string; commit: string; label: string; patch: string; changed: { path: string; lines: number[] }[]; by: string; why: string; at: string; based_on?: string };
+export type CodeVersion = { version: string; commit: string; label: string; patch: string; changed: { path: string; lines: number[] }[]; by: string; why: string; at: string; based_on?: string; origin?: string };
+
+/** A recorded simulator video (pipeline/handoff/videos.py). It ran exactly the code with this code_sha. */
+export type VideoEntry = {
+  id: string; file: string; scenario: string; value: number | null; seed: number; level: "local" | "sil"; simulator_kind: "carla" | "esmini";
+  simulator: string; simulator_label: string; stack_settings: Record<string, string>; settings_label: string; code_sha: string;
+  verdict: Verdict; contact_s: number | null; contact_speed_mps: number | null; min_gap_m: number | null; brake_request_s: number | null;
+  t0: number; fps: number; duration_s: number; how: string; recorded_at: string;
+  url: string; bytes: number; source: "carla_runner" | "esmini_renderer"; source_label: string; seeded: boolean;
+  capsule_key: string | null; version: string | null; object_key: string;
+};
+export type VersionVideos = { code_sha: string; sil_carla: VideoEntry | null; sil_esmini: VideoEntry | null; local_esmini: VideoEntry | null };
+export type CaseVideos = {
+  versions: Record<string, VersionVideos>; note: string;
+  renderer: { available: boolean; reason: string; rendering: string[]; error: string | null };
+};
+export type CarlaCheck = { verdict: Verdict; contact_s: number | null; contact_speed_mps?: number | null; min_gap_m: number | null; simulator_label: string; id: string; seeded?: boolean };
+
+export type UploadResult = {
+  id: string; filename: string; kind: "py" | "ipynb"; at: string; version: string; by?: string; cells: number[];
+  mapping: { from: string; cell: number | null; path: string; mode: "whole" | "merged"; how: string; symbols: string[]; added: string[] }[];
+  changed: { path: string; lines: number[]; symbols: string[]; constants: { name: string; from: string; to: string; line: number }[]; diff: string }[];
+  files: Record<string, string>; code_sha: string; passes: boolean; effect: string;
+  kpi: { upload: { local: Kpi; sil: Kpi }; current: { local?: Kpi; sil?: Kpi } };
+  analysis: {
+    author: string; headline: string; summary: string[]; explain: string[];
+    gate: { function: string; line: number; code: string; uses: string[]; lines: number[] } | null;
+    suggestion: (Suggestion & { line: number; files: Record<string, string> }) | null;
+    alternatives: { name: string; to: string; passes: boolean; sil: Kpi }[];
+  };
+  videos: { sil: VideoEntry | null; local: VideoEntry | null };
+};
 export type Rerun = { id: string; version: string; source: "server" | "carla_pc"; simulator: string; kpi: { local?: Kpi; sil: Kpi }; verdict: Verdict; by: string; at: string };
 
 export type Flow = {
@@ -57,7 +88,7 @@ export type Flow = {
     simulators: { local: string; sil: string }; realism: Record<string, Record<string, unknown>>;
   };
   current: string; state: string; round: number;
-  versions: CodeVersion[]; reruns: Rerun[]; analyses: Analysis[];
+  versions: CodeVersion[]; reruns: Rerun[]; analyses: Analysis[]; uploads?: UploadResult[];
   carla: { file: string; bundle: string; command: string };
 };
 

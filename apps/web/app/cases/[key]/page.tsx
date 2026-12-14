@@ -7,10 +7,12 @@ import { Shell } from "../../../components/Shell";
 import { Replay, type Mark } from "../../../components/Replay";
 import { CodePane, withConstant } from "../../../components/CodePane";
 import { A2ATimeline } from "../../../components/A2ATimeline";
+import { SimVideos, type VideoSlot } from "../../../components/SimVideos";
 import { HOME, type Account, type Role } from "../../../lib/account";
 import {
   TEAM, call, caseName, formatTime, kpiText, shortSim, turnLabel,
-  type Analysis, type AuditEntry, type CapsuleView, type Flow, type Kpi, type ReplayRun,
+  type Analysis, type AuditEntry, type CapsuleView, type CarlaCheck, type CaseVideos, type Flow, type Kpi, type ReplayRun, type Suggestion,
+  type UploadResult, type VersionVideos,
 } from "../../../lib/handoff";
 
 type StepState = "done" | "now" | "todo";
@@ -51,6 +53,7 @@ function Case({ id, account }: { id: string; account: Account }) {
   const [view, setView] = useState<CapsuleView | null>(null);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [runs, setRuns] = useState<ReplayRun[]>([]);
+  const [vids, setVids] = useState<CaseVideos | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<number | null>(null);
   const [showLog, setShowLog] = useState(true);
@@ -64,6 +67,18 @@ function Case({ id, account }: { id: string; account: Account }) {
     if (reruns < 0) return;
     call<{ runs: ReplayRun[] }>("/v1/capsules/" + id + "/replay").then((d) => setRuns(d.runs)).catch(() => undefined);
   }, [id, reruns]);
+
+  const nVersions = view?.flow?.versions.length ?? 0;
+  const nAudit = audit.length;
+  useEffect(() => {
+    call<CaseVideos>("/v1/capsules/" + id + "/videos").then(setVids).catch(() => undefined);
+  }, [id, nVersions, reruns, nAudit]);  // new versions, reruns and "video saved" messages bring new videos
+  const filming = (vids?.renderer.rendering.length ?? 0) > 0;
+  useEffect(() => {
+    if (!filming) return;
+    const timer = window.setInterval(() => call<CaseVideos>("/v1/capsules/" + id + "/videos").then(setVids).catch(() => undefined), 4000);
+    return () => window.clearInterval(timer);
+  }, [id, filming]);
 
   useEffect(() => {
     load();
@@ -113,7 +128,7 @@ function Case({ id, account }: { id: string; account: Account }) {
         </ol>
 
         <section className="s-card s-detail">
-          {shown === LOG ? <Log audit={audit} /> : <Detail index={shown} view={view} runs={runs} account={account} onDone={done} />}
+          {shown === LOG ? <Log audit={audit} /> : <Detail index={shown} view={view} runs={runs} vids={vids} account={account} onDone={done} />}
         </section>
 
         <section className="s-card">
@@ -200,7 +215,7 @@ function divergenceMarks(a?: Analysis): Mark[] {
   return a?.divergence ? [{ t: a.divergence.t, label: "처음 갈라짐" }] : [];
 }
 
-function Detail({ index, view, runs, account, onDone }: { index: number; view: CapsuleView; runs: ReplayRun[]; account: Account; onDone: () => void }) {
+function Detail({ index, view, runs, vids, account, onDone }: { index: number; view: CapsuleView; runs: ReplayRun[]; vids: CaseVideos | null; account: Account; onDone: () => void }) {
   const flow = view.flow;
   const s = view.stage;
   const passed = s.state === "passed";
@@ -261,7 +276,7 @@ function Detail({ index, view, runs, account, onDone }: { index: number; view: C
         <KpiTable rows={[{ label: "로컬 (이상 조건)", k: kpiOf(r.local) }, { label: "클라우드 SIL", k: kpiOf(r.sil) }]} />
         {flow && <Conditions flow={flow} />}
         <h3 className="s-sub">어떻게 부딪혔나 — 로컬 vs 클라우드 SIL (같은 타임라인)</h3>
-        {base.length === 2 ? <Replay runs={base} marks={divergenceMarks(flow?.analyses[0])} /> : <p className="muted">재생 데이터를 불러오는 중…</p>}
+        {base.length === 2 ? <Replay runs={base} marks={divergenceMarks(flow?.analyses[0])} videos={pairSlots(vids, "v1")} videoNote={videoNote(vids, r.sil.simulator, r.sil.contact_s)} /> : <p className="muted">재생 데이터를 불러오는 중…</p>}
       </>
     );
   }
@@ -291,18 +306,23 @@ function Detail({ index, view, runs, account, onDone }: { index: number; view: C
     );
   }
 
-  if (index === 3) return <FixStage view={view} runs={runs} account={account} onDone={onDone} now={nowIs(3)} />;
-  if (index === 4) return <RerunStage view={view} runs={runs} account={account} onDone={onDone} now={nowIs(4)} />;
+  if (index === 3) return <FixStage view={view} runs={runs} vids={vids} account={account} onDone={onDone} now={nowIs(3)} />;
+  if (index === 4) return <RerunStage view={view} runs={runs} vids={vids} account={account} onDone={onDone} now={nowIs(4)} />;
 
   // 6. 결론
   const ok = flow?.reruns.filter((r) => r.verdict === "PASS").at(-1);
+  // A real CARLA run of the same code outranks the Python world's PASS: then the case is not fixed yet.
+  const carla = flow ? vids?.versions[flow.current]?.sil_carla : undefined;
+  const doubt = passed && ok?.source !== "carla_pc" && carla?.verdict === "FAIL";
   return (
     <>
-      {title(5, passed ? <span className="s-pill success">통과</span> : <span className="s-pill neutral">아직</span>)}
+      {title(5, doubt ? <span className="s-pill warning" data-testid="carla-doubt">Python 월드만 통과 · CARLA는 충돌</span> : passed ? <span className="s-pill success">통과</span> : <span className="s-pill neutral">아직</span>)}
       <WhoWhat owner="result" role={account.role} now={false}
-        what={passed ? <><b>{flow?.current}</b>이(가) 같은 장면·seed에서 <b>PASS</b>했어요. 케이스를 닫아도 돼요.</> : "재실행이 PASS면 통과, FAIL이면 AI 분석(3단계)으로 돌아가 다시 고쳐요."}
-        why="같은 조건에서 고치기 전과 후를 비교해야 '고쳤다'고 말할 수 있어요."
-        next={passed ? (ok?.source === "carla_pc" ? "CARLA 재실행까지 확인했어요." : "원하면 테스트 PC의 CARLA로도 한 번 더 확인하세요(5단계의 CARLA 칸).") : "지금은 " + (flow ? flow.round + "번째 수정 라운드" : "분석") + " 중이에요."} />
+        what={doubt
+          ? <><b>{flow?.current}</b>은(는) 서버 재실행(Python 월드)에서는 PASS지만, 같은 코드를 실제 {carla!.simulator_label}에서 돌린 녹화는 <b>{carla!.contact_s}초에 충돌(FAIL)</b>이에요. 고쳐졌다고 보면 안 돼요.</>
+          : passed ? <><b>{flow?.current}</b>이(가) 같은 장면·seed에서 <b>PASS</b>했어요. 케이스를 닫아도 돼요.</> : "재실행이 PASS면 통과, FAIL이면 AI 분석(3단계)으로 돌아가 다시 고쳐요."}
+        why="같은 조건에서 고치기 전과 후를 비교해야 '고쳤다'고 말할 수 있어요. 실제 시뮬레이터 결과가 Python 월드보다 우선이에요."
+        next={doubt ? "케이스를 닫지 말고 개발팀이 더 고쳐야 해요(가려진 차를 확정하는 로직 자체, 또는 제동 여유). CARLA 녹화는 아래 영상에서 볼 수 있어요." : passed ? (ok?.source === "carla_pc" ? "CARLA 재실행까지 확인했어요." : "원하면 테스트 PC의 CARLA로도 한 번 더 확인하세요(5단계의 CARLA 칸).") : "지금은 " + (flow ? flow.round + "번째 수정 라운드" : "분석") + " 중이에요."} />
       {flow && (
         <>
           <h3 className="s-sub">근거 요약</h3>
@@ -314,7 +334,7 @@ function Detail({ index, view, runs, account, onDone }: { index: number; view: C
           {passed && runs.length > 0 && (
             <>
               <h3 className="s-sub">고치기 전 vs 후 (같은 시뮬레이터, SIL 조건)</h3>
-              <Replay runs={pick(runs, "v1-server-sil", flow.current + "-server-sil", flow.current + "-carla-sil")} />
+              <Replay runs={pick(runs, "v1-server-sil", flow.current + "-server-sil", flow.current + "-carla-sil")} videos={beforeAfterSlots(vids, flow.current)} videoNote={vids?.note} />
             </>
           )}
         </>
@@ -325,6 +345,60 @@ function Detail({ index, view, runs, account, onDone }: { index: number; view: C
 
 function kpiOf(r: CapsuleView["result"]["sil"]): Kpi {
   return { verdict: r.verdict, collision: r.verdict === "FAIL", contact_s: r.contact_s, contact_speed_mps: r.contact_speed_mps, min_gap_m: r.min_gap_m, brake_request_s: r.brake_request_s, phantom_brake: false, simulator: r.simulator };
+}
+
+const NO_CARLA = (v: string) => v + " 코드로 돌린 CARLA 실행이 아직 없어요. CARLA 러너(지금은 테스트 PC)가 이 버전을 돌리면 녹화가 자동으로 올라와 여기에 붙어요.";
+
+function noEsmini(vids: CaseVideos, v: string) {
+  const r = vids.renderer;
+  if (r.rendering.includes(v)) return "서버가 " + v + " 코드를 esmini로 돌리며 찍는 중이에요… (수십 초)";
+  if (!r.available) return "이 서버에서는 esmini 자동 녹화를 못 해요: " + r.reason + ". (AWS 컨테이너에는 들어 있어요)";
+  if (r.error) return "esmini 녹화가 실패했어요: " + r.error;
+  return v + " 코드의 esmini 영상은 서버 재실행 뒤 자동으로 찍혀요.";
+}
+
+/** Local (esmini) next to cloud SIL for one version: CARLA when the runner filmed it, else the server's esmini SIL film. */
+function pairSlots(vids: CaseVideos | null, v: string): VideoSlot[] | undefined {
+  if (!vids) return undefined;
+  const x = vids.versions[v];
+  const sil = x?.sil_carla ?? x?.sil_esmini ?? null;
+  return [
+    { key: "local-" + v, title: "로컬 · esmini · 이상 조건 · " + v, entry: x?.local_esmini ?? null, missing: noEsmini(vids, v) },
+    { key: "sil-" + v, title: "클라우드 SIL · " + (sil?.simulator_kind === "esmini" ? "esmini" : "CARLA") + " · SIL 조건 · " + v, entry: sil, missing: NO_CARLA(v) },
+  ];
+}
+
+/** Before (v1) and after (v) under SIL conditions, on the same simulator: CARLA when both exist, else esmini. */
+function beforeAfterSlots(vids: CaseVideos | null, v: string): VideoSlot[] | undefined {
+  if (!vids) return undefined;
+  const before = vids.versions.v1, after = vids.versions[v];
+  const carla = !!after?.sil_carla || !after?.sil_esmini;
+  const sim = carla ? "CARLA" : "esmini";
+  const pick = (x?: VersionVideos) => (carla ? x?.sil_carla : x?.sil_esmini) ?? null;
+  const why = (ver: string) => (carla ? NO_CARLA(ver) : noEsmini(vids, ver));
+  return [
+    { key: "before", title: "고치기 전 · v1 · " + sim + " SIL", entry: pick(before), missing: why("v1") },
+    { key: "after", title: "고친 뒤 · " + v + " · " + sim + " SIL", entry: pick(after), missing: why(v) },
+  ];
+}
+
+function videoNote(vids: CaseVideos | null, recorded: string, contact: number | null) {
+  if (!vids) return undefined;
+  const sil = vids.versions.v1?.sil_carla;
+  const again = sil ? " CARLA 영상은 같은 장면·seed·코드를 " + sil.simulator_label + "에서 돌린 실행의 녹화예요(SIL 기록: " + shortSim(recorded) + (contact != null ? ", " + contact + "초 충돌" : "") + " / 영상: " + (sil.contact_s != null ? sil.contact_s + "초 충돌" : "통과") + ")." : "";
+  return vids.note + again;
+}
+
+/** The Python-world pre-run, and the real CARLA run of the same code when the runner has one. */
+function SuggestionPills({ s }: { s: Suggestion & { carla?: CarlaCheck } }) {
+  return (
+    <>
+      {s.passes ? <span className="s-pill success">Python 월드에서 미리 돌려 보니 PASS</span> : <span className="s-pill danger">아직 FAIL</span>}
+      {s.carla && (s.carla.verdict === "PASS"
+        ? <span className="s-pill success" style={{ marginLeft: 6 }}>실제 CARLA 녹화도 PASS</span>
+        : <span className="s-pill danger" style={{ marginLeft: 6 }} data-testid="carla-fail">실제 CARLA에서는 {s.carla.contact_s}초에 충돌</span>)}
+    </>
+  );
 }
 
 function latestPair(flow: Flow, runs: ReplayRun[]) {
@@ -379,7 +453,7 @@ function AnalysisView({ flow, compact }: { flow: Flow; compact?: boolean }) {
           )}
           {a.suggestion && (
             <>
-              <h3 className="s-sub">제안하는 변경 {a.suggestion.passes ? <span className="s-pill success">미리 돌려 보니 PASS</span> : <span className="s-pill danger">아직 FAIL</span>}</h3>
+              <h3 className="s-sub">제안하는 변경 <SuggestionPills s={a.suggestion} /></h3>
               <p style={{ margin: "0 0 6px" }}>{a.suggestion.why}</p>
               <pre className="s-pre diff">{a.suggestion.patch.split("\n").map((l, i) => <span key={i} className={l.startsWith("+") && !l.startsWith("+++") ? "add" : l.startsWith("-") && !l.startsWith("---") ? "del" : ""}>{l + "\n"}</span>)}</pre>
               <p className="faint" style={{ margin: "6px 0 0" }}>{a.suggestion.verified}</p>
@@ -431,7 +505,7 @@ function Versions({ flow }: { flow: Flow }) {
   );
 }
 
-function FixStage({ view, runs, account, onDone, now }: { view: CapsuleView; runs: ReplayRun[]; account: Account; onDone: () => void; now: boolean }) {
+function FixStage({ view, runs, vids, account, onDone, now }: { view: CapsuleView; runs: ReplayRun[]; vids: CaseVideos | null; account: Account; onDone: () => void; now: boolean }) {
   const flow = view.flow;
   const a = flow?.analyses.at(-1);
   const [files, setFiles] = useState<Record<string, string> | null>(null);
@@ -487,9 +561,11 @@ function FixStage({ view, runs, account, onDone, now }: { view: CapsuleView; run
         next={"테스트팀이 " + next + "로 같은 장면·seed를 다시 돌려요."} />
 
       <h3 className="s-sub">1) 시뮬레이션 — 어떻게 부딪혔나</h3>
-      {runs.length > 0 && <Replay runs={latestPair(flow, runs)} marks={divergenceMarks(a)} />}
+      {runs.length > 0 && <Replay runs={latestPair(flow, runs)} marks={divergenceMarks(a)} videos={pairSlots(vids, a.version)} videoNote={vids?.note} />}
 
-      <h3 className="s-sub">2) 코드 {editable ? "— 여기서 바로 고쳐요" : "(읽기 전용)"}</h3>
+      <h3 className="s-sub">2) 코드 {editable ? "— 여기서 바로 고치거나, 내 .py·주피터 파일을 올려요" : "(읽기 전용)"}</h3>
+      <UploadPanel view={view} flow={flow} account={account} editable={editable} onDone={onDone}
+        onLoadEditor={(f) => { setEdited({ ...edited, ...f }); setPath(Object.keys(f)[0] ?? null); }} />
       <div className="fx">
         <div className="fx-code">
           <div className="fx-tabs">
@@ -525,7 +601,7 @@ function FixStage({ view, runs, account, onDone, now }: { view: CapsuleView; run
   );
 }
 
-function RerunStage({ view, runs, account, onDone, now }: { view: CapsuleView; runs: ReplayRun[]; account: Account; onDone: () => void; now: boolean }) {
+function RerunStage({ view, runs, vids, account, onDone, now }: { view: CapsuleView; runs: ReplayRun[]; vids: CaseVideos | null; account: Account; onDone: () => void; now: boolean }) {
   const flow = view.flow;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -535,6 +611,8 @@ function RerunStage({ view, runs, account, onDone, now }: { view: CapsuleView; r
   const mine = now && account.role === "test";
   const lastRun = flow.reruns.filter((r) => r.id !== "v1-server").at(-1);
   const shownVersion = now ? v : lastRun?.version;
+
+  const beforeAfter = shownVersion ? pick(runs, "v1-server-sil", shownVersion + "-server-sil", shownVersion + "-carla-sil") : [];
 
   async function run() {
     setBusy(true); setError(null);
@@ -568,7 +646,6 @@ function RerunStage({ view, runs, account, onDone, now }: { view: CapsuleView; r
     } catch (e) { setError(e instanceof Error ? e.message : "올리지 못했어요"); } finally { setBusy(false); }
   }
 
-  const beforeAfter = shownVersion ? pick(runs, "v1-server-sil", shownVersion + "-server-sil", shownVersion + "-carla-sil") : [];
   return (
     <>
       <div className="s-detail-head"><div><h2>5. 재실행</h2></div>{now ? <span className="s-pill warning">대기 · {v}</span> : lastRun ? <span className={"s-pill " + (lastRun.verdict === "PASS" ? "success" : "danger")}>{lastRun.version} {lastRun.verdict}</span> : <span className="s-pill neutral">아직</span>}</div>
@@ -597,7 +674,7 @@ function RerunStage({ view, runs, account, onDone, now }: { view: CapsuleView; r
               <li>CARLA 0.9.16을 켠 PC의 <span className="mono">pipeline</span> 폴더에서 (포트 2000):</li>
             </ol>
             <div className="s-pre">{flow.carla.command}</div>
-            <p className="muted" style={{ margin: "6px 0" }}>3. 만들어진 <b className="mono">{flow.carla.file}</b>를 올려요. 저장소 파일은 바꾸지 않고 묶음의 코드로 돌려요.</p>
+            <p className="muted" style={{ margin: "6px 0" }}>3. 만들어진 <b className="mono">{flow.carla.file}</b>를 올려요. 저장소 파일은 바꾸지 않고 묶음의 코드로 돌려요. CARLA 실행은 자차 추적 카메라로 자동 녹화되고, 영상이 이 파일 안에 같이 들어가 올리면 저장소(AWS에서는 S3)에 저장돼요.</p>
             {mine && (
               <label className="s-btn" style={{ display: "inline-block" }}>
                 {flow.carla.file} 올리기
@@ -608,6 +685,12 @@ function RerunStage({ view, runs, account, onDone, now }: { view: CapsuleView; r
         </div>
       )}
       {error && <div className="s-callout" style={{ borderLeftColor: "var(--s-danger)", background: "var(--s-danger-bg)", marginTop: 10 }}><b>올리지 못했어요.</b> {error}</div>}
+      {now && beforeAfter.length < 2 && vids && (
+        <>
+          <h3 className="s-sub">CARLA 영상 — 고치기 전(v1) vs {v}</h3>
+          <SimVideos slots={beforeAfterSlots(vids, v)!} note={vids.note} />
+        </>
+      )}
 
       {flow.reruns.length > 0 && (
         <>
@@ -621,9 +704,128 @@ function RerunStage({ view, runs, account, onDone, now }: { view: CapsuleView; r
       {beforeAfter.length >= 2 && (
         <>
           <h3 className="s-sub">고치기 전(v1) vs 후({shownVersion}) — 같은 시뮬레이터, 같은 장면·seed</h3>
-          <Replay runs={beforeAfter} />
+          <Replay runs={beforeAfter} videos={beforeAfterSlots(vids, shownVersion!)} videoNote={vids?.note} />
         </>
       )}
     </>
   );
 }
+
+
+function diffLines(text: string) {
+  return text.split("\n").map((l, i) => <span key={i} className={l.startsWith("+") && !l.startsWith("+++") ? "add" : l.startsWith("-") && !l.startsWith("---") ? "del" : ""}>{l + "\n"}</span>);
+}
+
+function uploadWhy(u: UploadResult, withSuggestion: boolean) {
+  const parts = u.changed.flatMap((f) => f.constants.length ? f.constants.map((c) => c.name + " " + c.from + "→" + c.to) : f.symbols.map((x) => f.path.split("/").at(-1) + " " + x));
+  const sug = u.analysis.suggestion;
+  return ("업로드 " + u.filename + ": " + parts.join(", ") + (withSuggestion && sug ? " + " + sug.name + " " + sug.from + "→" + sug.to + " (AI 제안)" : "")).slice(0, 480);
+}
+
+/** Stage 4: the dev team uploads a .py or .ipynb; the server maps, diffs, runs and explains it. */
+function UploadPanel({ view, flow, account, editable, onDone, onLoadEditor }: {
+  view: CapsuleView; flow: Flow; account: Account; editable: boolean; onDone: () => void; onLoadEditor: (files: Record<string, string>) => void;
+}) {
+  const last = flow.uploads?.filter((u) => u.version === flow.current).at(-1) ?? null;
+  const [res, setRes] = useState<UploadResult | null>(last);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const next = "v" + (flow.versions.length + 1);
+
+  async function pickFile(file: File | undefined) {
+    if (!file) return;
+    setError(null);
+    const ext = file.name.includes(".") ? "." + file.name.split(".").at(-1)!.toLowerCase() : "확장자 없음";
+    if (ext !== ".py" && ext !== ".ipynb") {
+      setError("지원하지 않는 파일 형식이에요(" + ext + "). 파이썬 파일(.py)이나 주피터 노트북(.ipynb)만 올릴 수 있어요.");
+      return;
+    }
+    setBusy("analyse");
+    try {
+      const content = await file.text();
+      const out = await call<UploadResult>("/v1/capsules/" + view.capsule_key + "/uploads", { method: "POST", body: JSON.stringify({ by: account.name, filename: file.name, content }) });
+      setRes(out);
+    } catch (e) { setError(e instanceof Error ? e.message : "올리지 못했어요"); } finally { setBusy(null); }
+  }
+
+  async function send(files: Record<string, string>, why: string, source: string) {
+    setBusy("send"); setError(null);
+    try {
+      await call("/v1/capsules/" + view.capsule_key + "/versions", { method: "POST", body: JSON.stringify({ by: account.name, why, files, source }) });
+      onDone();
+    } catch (e) { setError(e instanceof Error ? e.message : "보내지 못했어요"); } finally { setBusy(null); }
+  }
+
+  const a = res?.analysis;
+  return (
+    <div className="up" data-testid="upload-panel">
+      <div className="up-drop">
+        <b>내 코드 파일 올리기</b>
+        <span className="faint">.py 파일이나 주피터 노트북(.ipynb, 코드 셀만 읽어요). 함수·클래스·상수 이름으로 패키지 파일(stack.py · planning.py · control.py)에 맞춰 넣고, 지금 {flow.current}와 비교해 미리 돌려 봐요.</span>
+        <span className="s-spacer" />
+        {editable ? (
+          <label className="s-btn primary" style={{ display: "inline-block" }}>
+            {busy === "analyse" ? "올린 코드 분석 중…" : "파일 선택 (.py / .ipynb)"}
+            <input type="file" accept=".py,.ipynb,text/x-python,application/x-ipynb+json" data-testid="code-upload" hidden disabled={!!busy} onChange={(e) => { pickFile(e.target.files?.[0]); e.target.value = ""; }} />
+          </label>
+        ) : <span className="faint">개발팀 차례에 올릴 수 있어요.</span>}
+      </div>
+      {error && <div className="up-err" data-testid="upload-error"><b>올리지 못했어요.</b> {error}</div>}
+      {res && a && (
+        <div data-testid="upload-result" style={{ marginTop: 12 }}>
+          <div className="s-callout accent">
+            <div className="faint">AI 분석 · 올린 코드 기준 · <span className="mono">{res.filename}</span>{res.kind === "ipynb" ? " (코드 셀 " + res.cells.join(", ") + ")" : ""} · {a.author}</div>
+            <div className="an-head">{a.headline}</div>
+          </div>
+          <div className="s-grid2" style={{ marginTop: 12 }}>
+            <div>
+              <h3 className="s-sub">어떻게 읽었나</h3>
+              <ul className="an-list">{a.summary.map((l, i) => <li key={i}>{l}</li>)}</ul>
+              <h3 className="s-sub">바뀐 코드 (지금 {res.version} 대비)</h3>
+              {res.changed.map((f) => <pre key={f.path} className="s-pre diff">{diffLines(f.diff)}</pre>)}
+            </div>
+            <div>
+              <h3 className="s-sub">미리 돌려본 결과 (같은 장면·seed, 서버 Python 월드)</h3>
+              <KpiTable rows={[
+                ...(res.kpi.current.sil ? [{ label: "지금 " + res.version + " · SIL 조건", k: res.kpi.current.sil }] : []),
+                { label: "올린 코드 · SIL 조건", k: res.kpi.upload.sil },
+                { label: "올린 코드 · 이상 조건", k: res.kpi.upload.local },
+              ]} />
+              <h3 className="s-sub">왜 늦게 브레이크를 밟나 — 올린 코드에서</h3>
+              <ul className="an-list">{a.explain.map((l, i) => <li key={i}>{l}</li>)}</ul>
+              {a.suggestion && (
+                <>
+                  <h3 className="s-sub">올린 코드에 더할 변경 <SuggestionPills s={a.suggestion} /></h3>
+                  <p style={{ margin: "0 0 6px" }}>{a.suggestion.why}</p>
+                  <pre className="s-pre diff">{diffLines(a.suggestion.patch)}</pre>
+                  <p className="faint" style={{ margin: "6px 0 0" }}>{a.suggestion.verified}</p>
+                </>
+              )}
+            </div>
+          </div>
+          <h3 className="s-sub">이 코드의 실제 시뮬레이터 영상</h3>
+          {res.videos.sil || res.videos.local ? (
+            <SimVideos slots={[
+              { key: "u-local", title: "로컬 · esmini · 올린 코드", entry: res.videos.local, missing: "이 코드로 녹화한 esmini 영상이 없어요." },
+              { key: "u-sil", title: "SIL · CARLA · 올린 코드", entry: res.videos.sil, missing: "이 코드로 녹화한 CARLA 영상이 없어요." },
+            ]} note="올린 코드와 글자 하나까지 같은 코드로 녹화해 둔 영상이 있어서 붙였어요." />
+          ) : <p className="faint" style={{ margin: 0 }}>올린 코드와 똑같은 코드로 녹화한 CARLA·esmini 영상은 아직 없어요. 새 버전으로 보내면 서버 재실행 뒤 esmini 영상이 자동으로 찍히고, 테스트 PC의 CARLA 재실행도 영상을 자동으로 같이 올려요.</p>}
+          {editable && (
+            <div className="up-actions">
+              <button className="s-btn primary" data-testid="send-upload" disabled={!!busy} onClick={() => send(res.files, uploadWhy(res, false), "upload:" + res.filename)}>
+                {busy === "send" ? "보내는 중…" : "올린 코드 그대로 새 버전 보내기 (" + next + " → 테스트팀)"}
+              </button>
+              {a.suggestion && (
+                <button className="s-btn" data-testid="send-upload-suggestion" disabled={!!busy} onClick={() => send(a.suggestion!.files, uploadWhy(res, true), "upload:" + res.filename + "+ai")}>
+                  AI 제안까지 적용해서 보내기
+                </button>
+              )}
+              <button className="s-btn" disabled={!!busy} onClick={() => onLoadEditor(res.files)}>편집기에 불러와서 더 고치기</button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+

@@ -175,7 +175,7 @@ def run_once(job_id: str, bundle_path: Path, out: Path, work: Path, expected: in
             if frames > last:
                 share = min(1.0, frames / max(expected, 1))
                 quarter = int(share * 4) != int(min(1.0, last / max(expected, 1)) * 4)
-                progress(job_id, 0.12 + 0.7 * share, f"CARLA 시뮬레이션 {frames}/{expected} 프레임 (시도 {attempt})", keep=quarter or last == 0)
+                progress(job_id, 0.12 + 0.7 * share, f"CARLA 시뮬레이션 {frames}프레임 진행 (최대 {expected}, 충돌·정지 시 일찍 끝나요 · 시도 {attempt})", keep=quarter or last == 0)
                 last = frames
             if (work / "frames.json").is_file() and not said_encode:
                 progress(job_id, 0.85, "시뮬레이션 끝 · MP4 영상으로 인코딩 중")

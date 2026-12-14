@@ -44,7 +44,8 @@ def main(argv: list[str] | None = None) -> int:
             meta = record(bundle["scenario"], bundle["parameter_value"], bundle["seed"], args.level, bundle["overrides"], folder,
                           code_label=f"{bundle.get('version') or bundle.get('label') or 'handover'} code")
             run = json.loads((folder / "run.json").read_text(encoding="utf-8"))
-            run["handoff_video"] = {"meta": meta, "mp4_base64": base64.b64encode((folder / "video.mp4").read_bytes()).decode()}
+            run["handoff_video"] = {"meta": meta, "mp4_base64": base64.b64encode((folder / "video.mp4").read_bytes()).decode(),
+                                    "recording": run.get("recording")}
     else:
         job = {"id": args.level, "scenario": bundle["scenario"], "value": bundle["parameter_value"], "seed": bundle["seed"], "realism": args.level, "backend": args.backend}
         [out] = run_in_process(bundle["overrides"], [job])

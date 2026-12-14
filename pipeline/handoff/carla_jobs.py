@@ -307,6 +307,8 @@ def complete(services, tenant: str, job_id: str, runner_id: str, run: dict) -> d
         if run.get("scenario") != job["scenario"] or int(run.get("seed", -1)) != job["seed"]:
             raise JobError("결과의 장면·seed가 작업과 달라요")
         mp4 = base64.b64decode(clip["mp4_base64"])
+        if not run.get("recording") and isinstance(clip.get("recording"), dict):
+            run["recording"] = clip["recording"]  # rerun_local keeps the CARLA server/town/wall time next to the clip
     except (JobError, KeyError, ValueError) as exc:
         return fail(services, tenant, job_id, runner_id, f"결과를 받을 수 없어요: {exc}")
     video, case_note = None, None

@@ -34,7 +34,8 @@ def runner_result(sample: str, bundle: dict) -> dict:
     run = json.loads((videos.SAMPLES / f"{sample}.run.json").read_text())
     run["handoff_rerun"] = {"capsule_key": bundle["capsule_key"], "version": bundle["version"], "code_sha": bundle["code_sha"]}
     meta = dict(INDEX[sample])
-    run["handoff_video"] = {"meta": meta, "mp4_base64": base64.b64encode((videos.SAMPLES / meta["file"]).read_bytes()).decode()}
+    run["handoff_video"] = {"meta": meta, "mp4_base64": base64.b64encode((videos.SAMPLES / meta["file"]).read_bytes()).decode(),
+                            "recording": run.pop("recording", None)}  # rerun_local moves it next to the clip
     return run
 
 
@@ -74,6 +75,7 @@ def test_handover_runs_in_carla_and_the_test_team_sees_video_verdict_and_log(cli
     assert done["result"]["min_ttc_s"] is not None and done["video"]["url"].startswith("/v1/videos/")
     assert any("FAIL" in line and "4.675" in line for line in done["analysis"]) and any("Python 월드 예측" in line for line in done["analysis"])
     assert client.get(done["video"]["url"]).content[4:8] == b"ftyp"
+    assert "0.9.16" in done["analysis"][0] and "Town04_Opt" in done["analysis"][0] and done["server_version"] == "0.9.16"
     assert [e["text"] for e in done["log"]][0].startswith("CARLA 작업 등록")
 
     case = client.post(f"/v1/carla/jobs/{job['id']}/case").json()

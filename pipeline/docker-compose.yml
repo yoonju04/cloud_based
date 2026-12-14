@@ -11,6 +11,7 @@ x-app: &app
   S3_REGION: us-east-1
   REDIS_URL: redis://redis:6379/0
   HANDOFF_LLM_PROVIDER: mock
+  HANDOFF_SIM_BACKEND: python  # the image has no esmini; the experiments use the Python world on purpose
   HANDOFF_TENANT: demo
 
 services:

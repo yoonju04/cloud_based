@@ -34,6 +34,17 @@ class LLMResult:
     tool_calls: list[ToolCall] = field(default_factory=list)
     stop_reason: str = "end_turn"
     tokens: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+class ProviderError(RuntimeError):
+    """A model call that failed with a reason worth showing. `retryable` is False
+    when sending the same request again cannot help (no access, bad model id)."""
+
+    def __init__(self, message: str, *, retryable: bool) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 class LLMProvider(Protocol):
@@ -134,23 +145,51 @@ class BedrockProvider:
     """Amazon Bedrock Runtime Converse. This is the shape AgentCore models use.
 
     Environment: BEDROCK_MODEL_ID, AWS_REGION, and the standard AWS credential
-    variables. Nothing is read from the repository.
+    variables. Nothing is read from the repository. Current models are called
+    through an inference profile such as `us.anthropic.claude-opus-5-5`; the
+    bare `anthropic.` id is refused for on-demand calls.
     """
+
+    # Error codes where sending the same request again fails the same way.
+    FINAL = {"AccessDeniedException", "ValidationException", "ResourceNotFoundException",
+             "UnrecognizedClientException", "ExpiredTokenException"}
 
     def __init__(self, model_id: str, region: str) -> None:
         self.model_id = self.name = model_id
         self.region = region
+        self._client_key: int | None = None
+        self._client_obj: Any = None
 
-    def complete(self, messages: list[dict], tools: list[dict], *, timeout_s: float) -> LLMResult:
+    def _client(self, timeout_s: float):
         import boto3
         from botocore.config import Config
 
-        client = boto3.client(
-            "bedrock-runtime",
-            region_name=self.region,
-            config=Config(read_timeout=timeout_s, connect_timeout=min(5.0, timeout_s)),
-        )
-        response = client.converse(**bedrock_converse_kwargs(messages, tools, self.model_id))
+        key = max(1, round(timeout_s))
+        if key != self._client_key:
+            # One attempt per call: the harness does the retrying.
+            self._client_obj = boto3.client(
+                "bedrock-runtime",
+                region_name=self.region,
+                config=Config(read_timeout=key, connect_timeout=min(5, key), retries={"max_attempts": 1, "mode": "standard"}),
+            )
+            self._client_key = key
+        return self._client_obj
+
+    def complete(self, messages: list[dict], tools: list[dict], *, timeout_s: float) -> LLMResult:
+        from botocore.exceptions import ClientError, ConnectionError as BotoConnectionError, ReadTimeoutError
+
+        if timeout_s <= 0:
+            raise TimeoutError("llm timeout")
+        try:
+            response = self._client(timeout_s).converse(**bedrock_converse_kwargs(messages, tools, self.model_id))
+        except ClientError as exc:
+            error = exc.response.get("Error", {})
+            code = error.get("Code", "ClientError")
+            raise ProviderError(f"Bedrock {code}: {error.get('Message', '')}"[:300], retryable=code not in self.FINAL) from exc
+        except ReadTimeoutError as exc:
+            raise ProviderError(f"Bedrock read timeout after {timeout_s:.0f} s", retryable=True) from exc
+        except BotoConnectionError as exc:
+            raise ProviderError(f"Bedrock connection error: {exc}"[:300], retryable=True) from exc
         return _from_bedrock(response)
 
 
@@ -180,6 +219,12 @@ class OpenAIProvider:
         return _from_openai(payload)
 
 
+# Current Claude models think before they answer and the thinking counts
+# against maxTokens, so a small cap cuts the envelope off. They also refuse a
+# non-default temperature, so none is sent.
+BEDROCK_MAX_TOKENS = 16000
+
+
 def bedrock_converse_kwargs(messages: list[dict], tools: list[dict], model_id: str) -> dict[str, Any]:
     system = [{"text": m["content"]} for m in messages if m.get("role") == "system" and m.get("content")]
     converted: list[dict[str, Any]] = []
@@ -207,7 +252,7 @@ def bedrock_converse_kwargs(messages: list[dict], tools: list[dict], model_id: s
     kwargs: dict[str, Any] = {
         "modelId": model_id,
         "messages": converted,
-        "inferenceConfig": {"maxTokens": 1200, "temperature": 0.0},
+        "inferenceConfig": {"maxTokens": BEDROCK_MAX_TOKENS},
     }
     if system:
         kwargs["system"] = system
@@ -268,9 +313,10 @@ def _from_bedrock(response: dict) -> LLMResult:
         if not use:
             continue
         calls.append(ToolCall(id=use["toolUseId"], name=use["name"], arguments=dict(use.get("input") or {})))
-    stop = "tool_use" if calls else "end_turn"
-    tokens = (response.get("usage") or {}).get("totalTokens", 0)
-    return LLMResult(content="\n".join(part for part in texts if part) or None, tool_calls=calls, stop_reason=stop, tokens=tokens)
+    stop = "tool_use" if calls else response.get("stopReason") or "end_turn"
+    usage = response.get("usage") or {}
+    return LLMResult(content="\n".join(part for part in texts if part) or None, tool_calls=calls, stop_reason=stop,
+                     tokens=usage.get("totalTokens", 0), input_tokens=usage.get("inputTokens", 0), output_tokens=usage.get("outputTokens", 0))
 
 
 def _from_openai(payload: dict) -> LLMResult:
@@ -282,8 +328,9 @@ def _from_openai(payload: dict) -> LLMResult:
         if isinstance(arguments, str):
             arguments = json.loads(arguments or "{}")
         calls.append(ToolCall(id=call["id"], name=function["name"], arguments=arguments))
+    usage = payload.get("usage") or {}
     return LLMResult(content=message.get("content"), tool_calls=calls, stop_reason="tool_use" if calls else "end_turn",
-                     tokens=(payload.get("usage") or {}).get("total_tokens", 0))
+                     tokens=usage.get("total_tokens", 0), input_tokens=usage.get("prompt_tokens", 0), output_tokens=usage.get("completion_tokens", 0))
 
 
 def _field(messages: list[dict], name: str) -> str:

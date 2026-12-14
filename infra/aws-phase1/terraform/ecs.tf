@@ -178,5 +178,8 @@ resource "aws_ecs_service" "app" {
     rollback = false
   }
 
-  depends_on = [aws_lb_listener_rule.api, aws_iam_role_policy.execution_secrets]
+  # The secret's value is written only after RDS exists (it holds the DB
+  # address); a task started before that fails with "can't find the specified
+  # secret value for staging label: AWSCURRENT".
+  depends_on = [aws_lb_listener_rule.api, aws_iam_role_policy.execution_secrets, aws_secretsmanager_secret_version.db]
 }

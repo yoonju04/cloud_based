@@ -210,6 +210,8 @@ The rules alone agree with the experiments on 15 of the 18 captures.
 
 A rerun of gpt-5.4 on the 7 fixtures x 3 on 2026-12-13 gave the same 18/21 and 21/21 with no run lacking an answer, and used 210,199 input and 21,292 output tokens: about 10,000 in and 1,000 out per capsule. Input dominates because every turn sends the conversation and the tool results again. These counts are the baseline for comparing Bedrock models by cost. Those runs were on the Python set.
 
+On the esmini set (2026-12-14, 7 x 3) gpt-5.4 gave the same 18/21 against the labels and 21/21 against the experiments, with no run lacking an answer; the three misses are again `cut_in_gap_m_14_seed1`. It used 205,121 input and 21,117 output tokens in 344 s.
+
 On 2026-12-14 the first Bedrock model answered: Claude Haiku 4.5 (`us.anthropic.claude-haiku-4-5-20251001-v1:0`) on the esmini set, 7 x 1, gave 7/7 against the labels and 6/7 against the experiments (the miss is `cut_in_gap_m_14_seed1` again, where the experiments say perception and the label says control). It used 153,981 input and 17,748 output tokens in 184 s, about $0.27 at the `us.` price.
 
 The prompt was written while looking at the 7 fixtures. The 18 captures (not in this repository) were not used for that, but they are the same two scenarios with other distances and seeds. They are scored against our own experiments, so the last column shows how well a model reads the experiments, not whether these are right. The models' answers do not change the stored conclusion.

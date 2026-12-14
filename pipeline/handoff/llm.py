@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -40,11 +41,12 @@ class LLMResult:
 
 class ProviderError(RuntimeError):
     """A model call that failed with a reason worth showing. `retryable` is False
-    when sending the same request again cannot help (no access, bad model id)."""
+    when sending the same request again cannot help (no access, bad model id).
+    `wait_s` is how long to wait before the next try when the service asked to slow down."""
 
-    def __init__(self, message: str, *, retryable: bool) -> None:
+    def __init__(self, message: str, *, retryable: bool, wait_s: float = 0) -> None:
         super().__init__(message)
-        self.retryable = retryable
+        self.retryable, self.wait_s = retryable, wait_s
 
 
 class LLMProvider(Protocol):
@@ -154,12 +156,19 @@ class BedrockProvider:
     # Error codes where sending the same request again fails the same way.
     FINAL = {"AccessDeniedException", "ValidationException", "ResourceNotFoundException",
              "UnrecognizedClientException", "ExpiredTokenException"}
+    # Bedrock quotas are per minute: a try a second later meets the same full quota.
+    SLOW_DOWN = {"ThrottlingException", "ServiceUnavailableException", "ModelNotReadyException"}
+    SLOW_DOWN_S = 15.0
 
-    def __init__(self, model_id: str, region: str) -> None:
+    def __init__(self, model_id: str, region: str, *, max_rpm: float | None = None, clock=time.monotonic, sleep=time.sleep) -> None:
         self.model_id = self.name = model_id
         self.region = region
         self._client_key: int | None = None
         self._client_obj: Any = None
+        # The account's requests-per-minute quota (Claude Opus 4.6 starts at 5): calls are spaced to stay under it.
+        self.gap_s = 60.0 / max_rpm if max_rpm else 0.0
+        self._clock, self._sleep = clock, sleep
+        self._last: float | None = None
 
     def _client(self, timeout_s: float):
         import boto3
@@ -181,12 +190,19 @@ class BedrockProvider:
 
         if timeout_s <= 0:
             raise TimeoutError("llm timeout")
+        if self.gap_s and self._last is not None:
+            pause = min(self._last + self.gap_s - self._clock(), timeout_s - 1)
+            if pause > 0:
+                self._sleep(pause)
+                timeout_s -= pause
+        self._last = self._clock()
         try:
             response = self._client(timeout_s).converse(**bedrock_converse_kwargs(messages, tools, self.model_id))
         except ClientError as exc:
             error = exc.response.get("Error", {})
             code = error.get("Code", "ClientError")
-            raise ProviderError(f"Bedrock {code}: {error.get('Message', '')}"[:300], retryable=code not in self.FINAL) from exc
+            raise ProviderError(f"Bedrock {code}: {error.get('Message', '')}"[:300], retryable=code not in self.FINAL,
+                                wait_s=self.SLOW_DOWN_S if code in self.SLOW_DOWN else 0) from exc
         except ReadTimeoutError as exc:
             raise ProviderError(f"Bedrock read timeout after {timeout_s:.0f} s", retryable=True) from exc
         except BotoConnectionError as exc:

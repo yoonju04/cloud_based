@@ -1,8 +1,8 @@
 """Reproduce the SIL failure here and take its conditions away one at a time.
 
 This is the developer's side. It uses `sil-failure-platform/fidelity`: the conditions are
-measured from the SIL trace, put into esmini (or the plain Python world when there is no
-esmini), and removed one by one. `judge` and `conclude` turn the numbers into a diagnosis.
+measured from the SIL trace, put into esmini (or the Python world, for a capsule that was
+recorded there), and removed one by one. `judge` and `conclude` turn the numbers into a diagnosis.
 No model output goes into either.
 """
 
@@ -69,6 +69,15 @@ def default_backend() -> str:
                            "or HANDOFF_SIM_BACKEND=python to use the Python world on purpose")
 
 
+def backend_for(capsule: Capsule) -> str:
+    """Where this capsule's experiments run. A capsule recorded in the Python world is
+    reproduced there: in esmini the same conditions are a different world and the crash
+    does not come back. A CARLA or esmini record is reproduced in esmini."""
+    if capsule.manifest.backend == "python":
+        return "python"
+    return default_backend()
+
+
 def sil_record(capsule: Capsule) -> dict:
     """The SIL run as a fidelity record, without the test team's settings. Only the noise size is kept, the trace does not show it."""
     side = capsule.result.sil
@@ -102,7 +111,7 @@ class Experiments:
     """The experiments of one capsule. Each runs once, whoever asks for it first."""
 
     def __init__(self, capsule: Capsule, *, backend: str | None = None, limit: int = MAX_SIMULATIONS) -> None:
-        self.capsule, self.backend, self.limit = capsule, backend or default_backend(), limit
+        self.capsule, self.backend, self.limit = capsule, backend or backend_for(capsule), limit
         self.record = sil_record(capsule)
         self.needed = only_sil_fails(capsule.result)
         self.found: dict[str, dict] = {}

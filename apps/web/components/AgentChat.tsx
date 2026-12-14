@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { call } from "../lib/handoff";
 import type { Role } from "../lib/account";
 
-export type AgentAction = { id: string; label: string };
+export type AgentAction = { id: string; label: string; target?: { path: string; line: number } };
 type Msg = { role: "user" | "assistant"; content: string; actions?: AgentAction[] };
 type Reply = { reply: string; actions: AgentAction[]; model: string };
 
@@ -18,7 +18,7 @@ const STARTERS: Record<Role, string[]> = {
  * while closed, a full-height chat that pushes the page aside while open.
  */
 export function AgentChat({ caseKey, role, open, onOpen, onClose, onAction, turnKey }: {
-  caseKey: string; role: Role; open: boolean; onOpen: () => void; onClose: () => void; onAction: (id: string) => void; turnKey: string;
+  caseKey: string; role: Role; open: boolean; onOpen: () => void; onClose: () => void; onAction: (action: AgentAction) => void; turnKey: string;
 }) {
   const store = "agent.chat." + caseKey + "." + role;
   const [msgs, setMsgs] = useState<Msg[]>([]);
@@ -109,7 +109,7 @@ export function AgentChat({ caseKey, role, open, onOpen, onClose, onAction, turn
                 {m.role === "assistant" && m.actions && m.actions.length > 0 && i === msgs.length - 1 && (
                   <div className="agx-acts">
                     {m.actions.map((a, j) => (
-                      <button key={a.id} className={"s-btn small" + (j === 0 && (a.id === "apply" || a.id === "rerun") ? " primary" : "")} onClick={() => onAction(a.id)}>{a.label}</button>
+                      <button key={a.id} className={"s-btn small" + (j === 0 && (a.id === "apply" || a.id === "rerun") ? " primary" : "")} onClick={() => onAction(a)}>{a.label}</button>
                     ))}
                   </div>
                 )}

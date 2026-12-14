@@ -25,6 +25,8 @@ def test_greeting_and_answers_come_from_the_case(case):  # noqa: F811
     assert "브레이크" in why["reply"]
     assert "m" in numbers["reply"] and "FAIL" in numbers["reply"]
     assert {a["id"] for a in fix["actions"]} >= {"apply", "code"}
+    code = next(a for a in fix["actions"] if a["id"] == "code")  # opens the suspect line, and says which
+    assert code["label"] == "stack.py 19줄 보기" and code["target"] == {"path": "sil-failure-platform/fidelity/stack.py", "line": 19}
     assert hello["model"] == "mock"
 
 

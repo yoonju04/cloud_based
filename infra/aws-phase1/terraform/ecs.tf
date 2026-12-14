@@ -25,6 +25,8 @@ locals {
     SQS_WAIT_SECONDS      = "10"
     HANDOFF_OBJECT_STORE  = "s3"
     S3_BUCKET             = aws_s3_bucket.capsules.bucket
+    HANDOFF_VIDEO_BUCKET  = aws_s3_bucket.videos.bucket
+    HANDOFF_RENDER_VIDEOS = var.render_videos ? "auto" : "off"
     S3_REGION             = var.region
     AWS_REGION            = var.region
     HANDOFF_LLM_PROVIDER  = var.llm_provider

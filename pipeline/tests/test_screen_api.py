@@ -42,7 +42,8 @@ def test_a_sil_run_from_simphera_becomes_a_capsule_and_each_handoff_is_an_event(
     client.post(f"{url}/result", json=local)
 
     events = client.get("/v1/events").json()["events"]
-    assert [e["step"] for e in events] == ["SilSimulatorResult", "Approval", "PersistHypotheses"]
+    # AnalysisReady is the workflow-v2 notice that the AI analysis reached the development team.
+    assert [e["step"] for e in events] == ["SilSimulatorResult", "Approval", "AnalysisReady", "PersistHypotheses"]
     assert events[1]["reason"] == "전수빈: approved" and events[0]["scenario"] == "cut_in"
     assert [e["step"] for e in client.get(f"/v1/events?after={events[1]['id']}").json()["events"]] == ["SilSimulatorResult"]
     assert client.get("/v1/events", headers={"x-tenant": "other"}).json()["events"] == []

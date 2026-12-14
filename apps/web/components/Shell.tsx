@@ -8,10 +8,15 @@ import { HOME, lastSeen, markSeen, signOut, useAccount, type Account, type Role 
 import { call, caseName, formatTime, type HandoffEvent } from "../lib/handoff";
 
 // Which handoff steps each team has to hear about.
-const FOR: Record<Role, HandoffEvent["step"][]> = { dev: ["PersistHypotheses", "SilSimulatorResult"], test: ["Approval"] };
+const FOR: Record<Role, HandoffEvent["step"][]> = { dev: ["AnalysisReady", "RerunDone"], test: ["VersionSent", "RerunDone"] };
 
 function describe(event: HandoffEvent): { title: string; detail: string } {
   const name = caseName(event);
+  if (event.step === "AnalysisReady") return { title: "고칠 케이스가 왔어요 (AI 분석 끝)", detail: name + " · " + event.reason };
+  if (event.step === "VersionSent") return { title: "새 버전이 왔어요 — 재실행해 주세요", detail: name + " · " + event.reason };
+  if (event.step === "RerunDone") return event.reason.includes(" PASS")
+    ? { title: "재실행 PASS — 통과했어요", detail: name + " · " + event.reason }
+    : { title: "재실행 FAIL — 다시 고쳐야 해요", detail: name + " · " + event.reason };
   if (event.step === "PersistHypotheses") return { title: "새 인계 카드가 왔어요", detail: `${name} · 조사 에이전트가 진단을 마쳤어요` };
   if (event.step === "SilSimulatorResult") return { title: "재실행 결과가 올라왔어요", detail: `${name} · ${event.reason}` };
   const [who, answer] = event.reason.split(": ");
@@ -21,9 +26,9 @@ function describe(event: HandoffEvent): { title: string; detail: string } {
 }
 
 // `role` limits the page to one team. Without it both teams open it (the case page), each with its own actions.
-type Props = { role?: Role; crumbs: ReactNode; children: (account: Account) => ReactNode };
+type Props = { role?: Role; crumbs: ReactNode; children: (account: Account) => ReactNode; wide?: boolean };
 
-export function Shell({ role, crumbs, children }: Props) {
+export function Shell({ role, crumbs, children, wide }: Props) {
   const router = useRouter();
   const path = usePathname();
   const account = useAccount();
@@ -53,8 +58,8 @@ export function Shell({ role, crumbs, children }: Props) {
         <div className="s-group">Validate</div>
         <span className="s-item off" title="Suites">{item("▭", "Suites")}</span>
         {account.role === "test"
-          ? <Link className={`s-item${on("/runs", "/cases")}`} href="/runs" title="Runs">{item("☰", "Runs")}</Link>
-          : <Link className={`s-item${on("/inbox", "/cases")}`} href="/inbox" title="Failure handoff">{item("⇄", "Failure handoff")}<span className="new">New</span></Link>}
+          ? <Link className={`s-item${on("/runs", "/cases")}`} href="/runs" title="테스트팀 작업함">{item("☰", "테스트팀 작업함")}</Link>
+          : <Link className={`s-item${on("/inbox", "/cases")}`} href="/inbox" title="개발팀 작업함">{item("⇄", "개발팀 작업함")}<span className="new">New</span></Link>}
         <div className="s-group">Capsule v1</div>
         <Link className={`s-item${on("/legacy", "/capsules")}`} href="/legacy" title="Inbox">{item("✉", "Inbox")}</Link>
         <Link className={`s-item${on("/latency")}`} href="/latency" title="Latency">{item("◔", "Latency")}</Link>
@@ -70,7 +75,7 @@ export function Shell({ role, crumbs, children }: Props) {
           <span className="s-who">{account.name}<span className="s-team">{account.team}</span></span>
           <button className="s-btn ghost small" onClick={() => { signOut(); router.replace("/"); }}>로그아웃</button>
         </header>
-        <div className="s-body">{children(account)}</div>
+        <div className={"s-body" + (wide ? " wide" : "")}>{children(account)}</div>
       </div>
     </div>
   );

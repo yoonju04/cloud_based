@@ -66,24 +66,38 @@ variable "db_backup_retention_days" {
   default     = 1
 }
 
+# The API and the worker film esmini videos on CPU (Xvfb + Mesa + ffmpeg): 1 vCPU / 2 GB each
+# (was 0.5 vCPU / 1 GB).
 variable "api_cpu" {
   type    = number
-  default = 512
+  default = 1024
 }
 
 variable "api_memory" {
   type    = number
-  default = 1024
+  default = 2048
 }
 
 variable "worker_cpu" {
   type    = number
-  default = 512
+  default = 1024
 }
 
 variable "worker_memory" {
   type    = number
-  default = 1024
+  default = 2048
+}
+
+variable "render_videos" {
+  description = "Film every case and server rerun on esmini inside the API/worker containers (no GPU needed)."
+  type        = bool
+  default     = true
+}
+
+variable "video_retention_days" {
+  description = "Delete videos after this many days (0 keeps them)."
+  type        = number
+  default     = 0
 }
 
 variable "web_cpu" {

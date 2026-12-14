@@ -429,3 +429,4 @@ body.agent-open .sim { padding-right: 400px; }
 .chg-why { margin: 8px 0 4px; }
 .chg-files { margin: 4px 0 8px; padding-left: 18px; font-size: 12.5px; }
 .diff-row td { background: #fff8e6; }
+.agx-bubble code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; background: #eef1f5; border-radius: 3px; padding: 0 3px; }

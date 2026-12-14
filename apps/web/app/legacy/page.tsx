@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api } from "../../lib/api";
 import type { CapsuleSummary } from "../../lib/types";
+import { Turn } from "../../components/CapsuleDesk";
 
 const STATUS: Record<string, { label: string; cls: string }> = {
   investigating: { label: "조사 중", cls: "testing" },
@@ -47,6 +48,7 @@ export default function InboxPage() {
         <span className="count">{capsules ? `${capsules.length} capsules` : "…"}</span>
         <span className="spacer" />
         <span className="small">SIL에서 넘어온 실패 캡슐</span>
+        <Turn team="test">
         <button className="btn" onClick={() => receive("/api/v1/demo/carla-run")} disabled={busy}>CARLA 샘플 런</button>
         <button className="btn" onClick={() => receive("/api/v1/demo/cloud-sil", { workload: "cloud_overload" })} disabled={busy}
           title="클라우드 노드가 차량 ECU보다 훨씬 느렸던 실행의 실패">클라우드 과부하 실패</button>
@@ -54,6 +56,7 @@ export default function InboxPage() {
           title="같은 커밋을 클라우드 부하 아래에서 돌린 SIL 실행의 실패를 캡슐로 받는다">
           {busy ? "클라우드 SIL 실행 중…" : "클라우드 SIL 실패 가져오기"}
         </button>
+        </Turn>
       </div>
       {error && <p className="error">{error}</p>}
       <div className="table-wrap">

@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api, ApiError } from "../lib/api";
 import type { A2A, Experiment, Hypothesis } from "../lib/types";
+import { TEAM, useSignedIn, type Role } from "../lib/account";
 
 type Lane = { topic: string; label: string; unit: string; samples: { t: number; v: number }[] };
 type Frame = { t: number; file: string };
@@ -267,7 +268,7 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
                   )}
                 </div>
               ) : (
-                <button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/capsules/${id}/reproduce`)}>재현 실행</button>
+                <Turn team="test"><button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/capsules/${id}/reproduce`)}>재현 실행</button></Turn>
               )}
               <A2APanel view={view} failure={failure} busy={busy}
                 onRequest={(body) => act(`/api/v1/capsules/${id}/a2a`, body)}
@@ -279,7 +280,7 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
             <>
               <SectionHead title="원인 분석" hint="모듈별 입력·출력 확인. 최초 이상 신호는 근본 원인과 다를 수 있다" />
               {!modules.length && (
-                <button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/capsules/${id}/diagnose`)}>원인 분석 실행</button>
+                <Turn team="test"><button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/capsules/${id}/diagnose`)}>원인 분석 실행</button></Turn>
               )}
               <div className="modules">
                 {modules.map((item) => (
@@ -339,10 +340,10 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
                           <td className="wrap small">{item.result.note ?? ""}</td>
                           <td>
                             {item.approval_status === "pending" && (
-                              <button className="btn" disabled={busy} onClick={() => act(`/api/v1/experiments/${item.id}/approval`, { approved: true, actor: "dev.lead" })}>승인</button>
+                              <Turn team="dev"><button className="btn" disabled={busy} onClick={() => act(`/api/v1/experiments/${item.id}/approval`, { approved: true, actor: "dev.lead" })}>승인</button></Turn>
                             )}
                             {!item.verdict && item.approval_status !== "pending" && (
-                              <button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/experiments/${item.id}/run`)}>실행</button>
+                              <Turn team="test"><button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/experiments/${item.id}/run`)}>실행</button></Turn>
                             )}
                             {item.verdict && isTiming && typeof item.changeset?.experiment === "string" && (
                               <button className="btn" onClick={() => openViewer(item.changeset?.experiment === "consume-latest" ? "replay-latest" : "replay-guard")}>esmini로 보기</button>
@@ -364,7 +365,7 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
             <>
               <SectionHead title={`인계 → ${toTeam}`} hint={`${focusModule ? `${focusModule}부터 볼 것. ` : ""}원인 확정은 받은 개발자가 한다`} />
               {!view.handoff && (
-                <button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/capsules/${id}/handoff`)}>인계 카드 만들기</button>
+                <Turn team="test"><button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/capsules/${id}/handoff`)}>인계 카드 만들기</button></Turn>
               )}
               {card && (
                 <article className="block">
@@ -375,7 +376,7 @@ export function CapsuleDesk({ id, initialStep = "capsule" }: { id: string; initi
                         {view.handoff?.acceptance_status === "accepted" ? "수락됨" : "수락 대기"}
                       </span>
                       {view.handoff?.acceptance_status === "pending" && (
-                        <button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/handoffs/${view.handoff?.id}/accept`, { actor: "planning.engineer" })}>수락</button>
+                        <Turn team="dev"><button className="btn primary" disabled={busy} onClick={() => act(`/api/v1/handoffs/${view.handoff?.id}/accept`, { actor: "planning.engineer" })}>수락</button></Turn>
                       )}
                     </span>
                   </div>
@@ -562,7 +563,7 @@ function TimingOverview({ doc, onView }: { doc: View["document"]; onView: (mode:
                   <tr key={row.t_ms} style={stale ? { background: "rgba(229,72,77,0.08)" } : undefined}>
                     <td className="num">{row.t_ms.toLocaleString()} ms</td>
                     <td className="mono">{row.latest}</td>
-                    <td className="mono" style={stale ? { color: "#ff9a9d" } : undefined}>{row.consumed}</td>
+                    <td className="mono" style={stale ? { color: "var(--red)" } : undefined}>{row.consumed}</td>
                     <td className="num">{row.age_ms === null ? "—" : `${Math.round(row.age_ms)} ms`}</td>
                     <td>{row.deadline_miss ? <span className="chip rejected">miss</span> : <span className="small">ok</span>}</td>
                     <td className="num">{row.target_accel.toFixed(2)}</td>
@@ -617,7 +618,7 @@ function TimingRepro({ run, busy, onRun, onView }: { run?: Experiment; busy: boo
         <h2>재현 에이전트 · 캡슐 맥락으로 로컬 esmini에서</h2>
         <span className="row">
           {result?.reproduction_verdict && <span className={`chip ${result.reproduction_verdict === "reproduced" ? "supported" : "rejected"}`}>{result.variability}</span>}
-          <button className={`btn ${run ? "" : "primary"}`} disabled={busy} onClick={onRun}>{busy ? "실행 중…" : run ? "다시 실행" : "재현 에이전트 실행"}</button>
+          <Turn team="test"><button className={`btn ${run ? "" : "primary"}`} disabled={busy} onClick={onRun}>{busy ? "실행 중…" : run ? "다시 실행" : "재현 에이전트 실행"}</button></Turn>
         </span>
       </div>
       <div className="block-body">
@@ -712,7 +713,7 @@ function CarlaRepro({ run, busy, scenario, failure, onRun }: {
           <h2>재현 에이전트 · CARLA → 로컬 esmini</h2>
           <span className="row">
             {result?.reproduction_verdict && <span className={`chip ${REPRO_CHIP[result.reproduction_verdict] ?? ""}`}>{result.variability}</span>}
-            <button className={`btn ${run ? "" : "primary"}`} disabled={busy} onClick={onRun}>{busy ? "실행 중…" : run ? "다시 실행" : "재현 에이전트 실행"}</button>
+            <Turn team="test"><button className={`btn ${run ? "" : "primary"}`} disabled={busy} onClick={onRun}>{busy ? "실행 중…" : run ? "다시 실행" : "재현 에이전트 실행"}</button></Turn>
           </span>
         </div>
         <div className="block-body">
@@ -779,11 +780,11 @@ function A2APanel({ view, failure, busy, onRequest, onResolve }: {
     <article className="block" style={{ marginTop: 14 }}>
       <div className="block-head">
         <h2>A2A 데이터 요청 → SIL</h2>
-        <span className="row">
+        <Turn team="dev"><span className="row">
           {presets.map((item) => (
             <button key={item.label} className="btn" disabled={busy} onClick={() => onRequest({ topic: item.topic, t_start: item.t_start, t_end: item.t_end, reason: item.reason, tenant_id: "demo" })}>+ {item.label}</button>
           ))}
-        </span>
+        </span></Turn>
       </div>
       {view.a2a.length === 0 ? (
         <p className="small" style={{ padding: "8px 10px", margin: 0 }}>요청 없음. 정책 브로커가 허용·사람 승인·거절을 고른다.</p>
@@ -799,10 +800,10 @@ function A2APanel({ view, failure, busy, onRequest, onResolve }: {
                 <td><span className={`chip ${decisionClass(item)}`}>{decisionLabel(item)}</span></td>
                 <td>
                   {item.status === "pending" && (
-                    <span className="row">
+                    <Turn team="test"><span className="row">
                       <button className="btn" disabled={busy} onClick={() => onResolve(item.id, true)}>SIL 승인</button>
                       <button className="btn danger" disabled={busy} onClick={() => onResolve(item.id, false)}>거절</button>
-                    </span>
+                    </span></Turn>
                   )}
                 </td>
               </tr>
@@ -826,7 +827,7 @@ function RootCause({ view, busy, onConfirm }: { view: View; busy: boolean; onCon
         ) : supported ? (
           <>
             <label className="small"><input type="checkbox" checked={ack} onChange={(event) => setAck(event.target.checked)} /> “{supported.statement}”을 근본 원인으로 확정한다</label>
-            <button className="btn danger" disabled={!ack || busy} onClick={() => onConfirm(supported.id)}>확정 기록</button>
+            <Turn team="dev"><button className="btn danger" disabled={!ack || busy} onClick={() => onConfirm(supported.id)}>확정 기록</button></Turn>
           </>
         ) : (
           <p className="small" style={{ margin: 0 }}>지지된 가설이 없어 확정할 수 없다. 검증 실험이 끝나야 한다. 에이전트는 원인을 확정하지 않는다.</p>
@@ -834,6 +835,13 @@ function RootCause({ view, busy, onConfirm }: { view: View; busy: boolean; onCon
       </div>
     </article>
   );
+}
+
+/** An action one team takes. The other team sees whose turn it is instead of the button. */
+export function Turn({ team, children }: { team: Role; children: ReactNode }) {
+  const me = useSignedIn();
+  if (!me || me.role === team) return <>{children}</>;
+  return <span className="v1-turn">{TEAM[team]} 차례</span>;
 }
 
 function SectionHead({ title, hint }: { title: string; hint: string }) {
@@ -862,7 +870,7 @@ function LanePlot({ lane, window, suspicious, cursor, marker, value }: {
       <div className="name" title={lane.label}>{lane.label}<span className="topic">{lane.topic}</span></div>
       <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={lane.label}>
         <rect x={x(suspicious.t_start)} y={0} width={Math.max(0, x(suspicious.t_end) - x(suspicious.t_start))} height={height} fill="rgba(229,72,77,0.14)" />
-        <polyline fill="none" stroke="#c9d1dd" strokeWidth="1.3" vectorEffect="non-scaling-stroke" points={points} />
+        <polyline fill="none" stroke="var(--blue)" strokeWidth="1.3" vectorEffect="non-scaling-stroke" points={points} />
         <line x1={x(marker.t)} x2={x(marker.t)} y1={0} y2={height} stroke="#e5484d" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
         <line x1={x(cursor)} x2={x(cursor)} y1={0} y2={height} stroke="#5b9cff" vectorEffect="non-scaling-stroke" />
       </svg>

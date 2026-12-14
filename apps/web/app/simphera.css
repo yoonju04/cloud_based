@@ -423,3 +423,9 @@ body.agent-open .sim { padding-right: 400px; }
   body.agent-open .sim { padding-right: 0; }
   .agx.open { box-shadow: -12px 0 32px rgba(16, 24, 40, 0.18); }
 }
+
+/* Test team: what changed, version by version. Capsule: rows where SIL differs from local. */
+.chg-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.chg-why { margin: 8px 0 4px; }
+.chg-files { margin: 4px 0 8px; padding-left: 18px; font-size: 12.5px; }
+.diff-row td { background: #fff8e6; }

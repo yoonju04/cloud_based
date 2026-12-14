@@ -62,3 +62,4 @@ def test_topic_routing():
     assert chat._topic("어떻게 고쳐?") == "fix"
     assert chat._topic("왜 충돌했어") == "cause"
     assert chat._topic("다음에 뭐 해?") == "next"
+

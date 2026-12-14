@@ -20,10 +20,14 @@ import {
 type StepState = "done" | "now" | "todo";
 type Owner = "dev" | "test" | "ai" | "result";
 type Step = { label: string; owner: Owner; state: StepState; note: string };
-type Tab = "overview" | "code" | "replay" | "rerun" | "activity";
+type Tab = "overview" | "code" | "replay" | "rerun" | "verify" | "changes" | "capsule" | "activity";
 
 const OWNER_NAME: Record<Owner, string> = { dev: "개발팀", test: "테스트팀", ai: "AI", result: "결과" };
-const TABS: [Tab, string][] = [["overview", "개요"], ["code", "코드"], ["replay", "리플레이"], ["rerun", "재실행"], ["activity", "활동"]];
+// The dev team fixes code; the test team checks what changed and whether it now passes.
+const TABS: Record<"dev" | "test", [Tab, string][]> = {
+  dev: [["overview", "개요"], ["code", "코드"], ["replay", "리플레이"], ["rerun", "재실행"], ["capsule", "캡슐"], ["activity", "활동"]],
+  test: [["verify", "검증"], ["changes", "변경 내용"], ["replay", "리플레이"], ["capsule", "캡슐"], ["activity", "활동"]],
+};
 
 function buildSteps(view: CapsuleView): Step[] {
   const s = view.stage;
@@ -111,7 +115,9 @@ function Case({ id, account }: { id: string; account: Account }) {
   const passed = view.stage.state === "passed";
   const devNow = !passed && view.stage.index === 3 && account.role === "dev";
   const testNow = !passed && view.stage.index === 4 && account.role === "test";
-  const shown: Tab = tab ?? (devNow ? "code" : testNow ? "rerun" : "overview");
+  const tabs = TABS[account.role];
+  const fallback: Tab = account.role === "test" ? "verify" : devNow ? "code" : "overview";
+  const shown: Tab = tab && tabs.some(([t]) => t === tab) ? tab : fallback;
   const turn = turnLabel(view.stage.turn, account.role);
   const steps = buildSteps(view);
   const done = () => load();
@@ -120,7 +126,7 @@ function Case({ id, account }: { id: string; account: Account }) {
     setBusy(true); setActionError(null);
     try {
       await call("/v1/capsules/" + view!.capsule_key + "/reruns", { method: "POST", body: JSON.stringify({ by: account.name }) });
-      setTab("rerun");
+      setTab(account.role === "test" ? "verify" : "rerun");
       load();
     } catch (e) { setActionError(e instanceof Error ? e.message : "재실행하지 못했어요"); } finally { setBusy(false); }
   }
@@ -159,21 +165,26 @@ function Case({ id, account }: { id: string; account: Account }) {
         </ol>
 
         <div className="ct-tabs" role="tablist">
-          {TABS.map(([t, label]) => (
+          {tabs.map(([t, label]) => (
             <button key={t} role="tab" aria-selected={shown === t} className={"ct-tab" + (shown === t ? " on" : "")} onClick={() => setTab(t)}>
               {label}
               {t === "code" && devNow && <span className="ct-dot" aria-label="내 차례" />}
-              {t === "rerun" && testNow && <span className="ct-dot" aria-label="내 차례" />}
+              {t === "verify" && testNow && <span className="ct-dot" aria-label="내 차례" />}
             </button>
           ))}
         </div>
 
         {shown === "overview" && <Overview view={view} vids={vids} />}
-        <div hidden={shown !== "code"}>
-          <CodeTab view={view} account={account} onDone={done} now={!passed && view.stage.index === 3} applyAsk={applyAsk} onApplied={() => setApplyAsk(0)} />
-        </div>
+        {account.role === "dev" && (
+          <div hidden={shown !== "code"}>
+            <CodeTab view={view} account={account} onDone={done} now={!passed && view.stage.index === 3} applyAsk={applyAsk} onApplied={() => setApplyAsk(0)} />
+          </div>
+        )}
         {shown === "replay" && <ReplayTab view={view} runs={runs} vids={vids} />}
         {shown === "activity" && <section className="s-card"><A2ATimeline audit={audit} /></section>}
+        {shown === "capsule" && <CapsuleTab view={view} />}
+        {shown === "changes" && <ChangesTab view={view} />}
+        {shown === "verify" && <VerifyTab view={view} runs={runs} vids={vids} account={account} onRerun={rerun} busy={busy} onDone={done} />}
         {shown === "rerun" && <RerunTab view={view} runs={runs} vids={vids} account={account} onRerun={rerun} busy={busy} onDone={done} now={!passed && view.stage.index === 4} />}
       </div>
 
@@ -182,7 +193,8 @@ function Case({ id, account }: { id: string; account: Account }) {
         onAction={(act) => {
           if (act === "apply") { setTab("code"); setApplyAsk((n) => n + 1); }
           else if (act === "rerun") rerun();
-          else if (act === "code" || act === "replay") setTab(act);
+          else if (act === "code") setTab(account.role === "dev" ? "code" : "changes");
+          else if (act === "replay") setTab("replay");
         }} />
     </div>
   );
@@ -194,22 +206,28 @@ function causeName(kind: string) {
 
 /* ───────────────────────── overview ───────────────────────── */
 
-function Overview({ view, vids }: { view: CapsuleView; vids: CaseVideos | null }) {
+/** Where the case has come to: passed, passed only off CARLA, or still being analysed. */
+function StatusBanner({ view, vids }: { view: CapsuleView; vids: CaseVideos | null }) {
   const flow = view.flow;
   const s = view.stage;
   const passed = s.state === "passed";
-  const r = view.result;
   const ok = flow?.reruns.filter((x) => x.verdict === "PASS").at(-1);
   // A real CARLA run of the same code outranks the server's PASS: then the case is not fixed yet.
   const carla = flow ? vids?.versions[flow.current]?.sil_carla : undefined;
-  const doubt = passed && ok?.source !== "carla_pc" && carla?.verdict === "FAIL";
+  if (passed && ok?.source !== "carla_pc" && carla?.verdict === "FAIL") return <div className="s-callout" data-testid="carla-doubt"><b>미해결 · {flow?.current}</b> 서버 재실행 PASS, CARLA {carla.contact_s}초 충돌</div>;
+  if (passed) return <div className="s-callout success"><b>{flow?.current} PASS</b> · 같은 장면·seed{ok?.source === "carla_pc" ? " · CARLA 확인" : ""}</div>;
+  if (s.index === 2) return <div className="s-callout accent">{s.state === "failed" ? "AI 분석 실패 — 활동 탭에서 마지막 단계 확인" : "AI 분석 중"}</div>;
+  return null;
+}
+
+function Overview({ view, vids }: { view: CapsuleView; vids: CaseVideos | null }) {
+  const flow = view.flow;
+  const r = view.result;
   const p = flow?.package;
 
   return (
     <>
-      {doubt && <div className="s-callout" data-testid="carla-doubt"><b>미해결 · {flow?.current}</b> 서버 재실행 PASS, CARLA {carla!.contact_s}초 충돌</div>}
-      {!doubt && passed && <div className="s-callout success"><b>{flow?.current} PASS</b> · 같은 장면·seed{ok?.source === "carla_pc" ? " · CARLA 확인" : ""}</div>}
-      {s.index === 2 && !passed && <div className="s-callout accent">{s.state === "failed" ? "AI 분석 실패 — 에이전트 활동에서 마지막 단계 확인" : "AI 분석 중"}</div>}
+      <StatusBanner view={view} vids={vids} />
 
       <div className="ov">
         <section className="s-card">
@@ -759,6 +777,201 @@ function UploadPanel({ view, flow, account, onDone, onLoadEditor }: {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/* ───────────────────────── test team ───────────────────────── */
+
+/** The test team's turn: run the new version, see how it compares with the failure it came from. */
+function VerifyTab({ view, runs, vids, account, onRerun, busy, onDone }: {
+  view: CapsuleView; runs: ReplayRun[]; vids: CaseVideos | null; account: Account; onRerun: () => void; busy: boolean; onDone: () => void;
+}) {
+  const s = view.stage;
+  const flow = view.flow;
+  const passed = s.state === "passed";
+  const now = !passed && s.index === 4;
+  const a = flow?.analyses.at(-1);
+  const r = view.result;
+  return (
+    <>
+      <StatusBanner view={view} vids={vids} />
+      {!passed && s.index === 3 && (
+        <div className="s-callout"><b>개발팀 수정 중</b> · {flow?.current ?? "v1"} 다음 버전이 오면 여기서 재실행해요</div>
+      )}
+      {flow && (now || flow.reruns.some((x) => x.id !== "v1-server")) && (
+        <RerunTab view={view} runs={runs} vids={vids} account={account} onRerun={onRerun} busy={busy} onDone={onDone} now={now} />
+      )}
+      <div className="ov">
+        <section className="s-card">
+          <h2>처음 실패</h2>
+          <KpiTable rows={[{ label: "v1 · 로컬", k: kpiOf(r.local) }, { label: "v1 · 클라우드 SIL", k: kpiOf(r.sil) }]} />
+        </section>
+        {a && (
+          <section className="s-card">
+            <h2>AI 분석</h2>
+            <div className="an-head">{a.headline}</div>
+            <p style={{ margin: "6px 0 0" }}><span className="s-pill warning">{causeName(a.cause.kind)}</span> {a.cause.text}</p>
+          </section>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** What the dev team changed, version by version, as the test team reads it. */
+function ChangesTab({ view }: { view: CapsuleView }) {
+  const flow = view.flow;
+  if (!flow) return <p className="muted">코드 인계 정보 없음</p>;
+  const latest = flow.versions.at(-1)!.version;
+
+  async function zip(version: string) {
+    const d = await call<{ files: Record<string, string> }>("/v1/capsules/" + view.capsule_key + "/code?version=" + version);
+    downloadZip(view.scenario + "_" + version + ".zip", Object.fromEntries(Object.entries(d.files).map(([p, t]) => [p.replace(/^sil-failure-platform\//, ""), t])));
+  }
+
+  return (
+    <>
+      {flow.versions.length === 1 && <div className="s-callout">아직 수정 버전 없음 · 개발팀이 v1을 고치는 중</div>}
+      {[...flow.versions].reverse().map((v) => {
+        const run = flow.reruns.filter((x) => x.version === v.version && x.id !== "v1-server").at(-1);
+        return (
+          <section key={v.version} className="s-card chg">
+            <div className="chg-head">
+              <b>{v.version}</b>
+              <span className="faint mono">{v.commit}</span>
+              {v.version === "v1"
+                ? <span className="s-pill danger">SIL FAIL</span>
+                : run ? <span className={"s-pill " + (run.verdict === "PASS" ? "success" : "danger")}>{run.source === "carla_pc" ? "CARLA " : ""}{run.verdict}</span>
+                  : <span className="s-pill accent">재실행 대기</span>}
+              <span className="s-spacer" />
+              <span className="faint">{v.by} · {formatTime(v.at)}</span>
+              <button className="s-btn small" onClick={() => zip(v.version)}>⤓ 코드 (.zip)</button>
+            </div>
+            {v.version === "v1" ? <p className="muted chg-why">인계받은 코드 (기준)</p> : <p className="chg-why">{v.why}</p>}
+            {v.changed.length > 0 && (
+              <ul className="chg-files">
+                {v.changed.map((c) => <li key={c.path} className="mono">{c.path.replace(/^sil-failure-platform\//, "")} <span className="faint">L{c.lines.join(", L")}</span></li>)}
+              </ul>
+            )}
+            {v.patch && (
+              <details open={v.version === latest}>
+                <summary className="faint">변경 줄 보기</summary>
+                <pre className="s-pre diff">{diffLines(v.patch)}</pre>
+              </details>
+            )}
+          </section>
+        );
+      })}
+    </>
+  );
+}
+
+/* ───────────────────────── capsule ───────────────────────── */
+
+type CapsuleFile = { name: string; content_type: string; size: number };
+type Realism = { name: string; line_of_sight: boolean; lidar_hz: number; position_noise_m: number; brake_dead_time_s: number; brake_jerk_mps3: number | null; friction_g: number | null };
+type CapsuleManifest = {
+  capsule_key: string; schema_version: string; seed: number; local_seed: number; backend: string; simulator: string;
+  scenario: { key: string; title: string; parameter: string; parameter_value: number; event_s: number | null };
+  vehicle: { length_m: number; width_m: number; ego_speed_mps: number; mass_kg: number | null };
+  realism: Record<"local" | "sil", Realism>;
+  code_versions: { stack: string; fidelity_revision: string; converter: string; telemetry: string };
+  sources: Record<string, string>;
+};
+
+const REALISM_ROWS: [keyof Realism, string, (v: any) => string][] = [
+  ["line_of_sight", "가려짐", (v) => (v ? "반영" : "없음")],
+  ["lidar_hz", "라이다 주기", (v) => v + " Hz"],
+  ["position_noise_m", "위치 노이즈", (v) => v + " m"],
+  ["brake_dead_time_s", "브레이크 지연", (v) => v + " s"],
+  ["brake_jerk_mps3", "브레이크 저크", (v) => (v == null ? "-" : v + " m/s³")],
+  ["friction_g", "노면 마찰", (v) => (v == null ? "-" : v + " g")],
+];
+
+function size(n: number) {
+  return n < 1024 ? n + " B" : n < 1024 * 1024 ? (n / 1024).toFixed(1) + " KB" : (n / 1024 / 1024).toFixed(1) + " MB";
+}
+
+/** The capsule as the test team handed it over: what it holds, and its files to take away. */
+function CapsuleTab({ view }: { view: CapsuleView }) {
+  const [data, setData] = useState<{ manifest: CapsuleManifest; files: CapsuleFile[] } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const base = "/v1/capsules/" + view.capsule_key + "/capsule";
+  useEffect(() => { call<{ manifest: CapsuleManifest; files: CapsuleFile[] }>(base).then(setData).catch((e: Error) => setError(e.message)); }, [base]);
+
+  async function zipAll() {
+    const text = data!.files.filter((f) => !f.name.endsWith(".parquet"));
+    const parts = await Promise.all(text.map((f) => fetch(base + "/" + f.name).then((r) => r.text())));
+    downloadZip(view.capsule_key + ".zip", Object.fromEntries(text.map((f, i) => [f.name, parts[i]])));
+  }
+
+  if (error) return <p className="s-error">{error}</p>;
+  if (!data) return <p className="muted">불러오는 중…</p>;
+  const m = data.manifest;
+  return (
+    <div className="ov">
+      <div style={{ display: "grid", gap: 12, alignContent: "start" }}>
+        <section className="s-card">
+          <div className="chg-head">
+            <h2 style={{ margin: 0 }}>파일</h2>
+            <span className="faint mono">{m.capsule_key}</span>
+            <span className="s-spacer" />
+            <button className="s-btn small" data-testid="capsule-zip" onClick={zipAll}>⤓ 전체 받기 (.zip)</button>
+          </div>
+          <table className="s-table boxed" style={{ marginTop: 10 }}>
+            <tbody>
+              {data.files.map((f) => (
+                <tr key={f.name}>
+                  <td className="mono">{f.name}</td>
+                  <td className="faint" style={{ width: 90, textAlign: "right" }}>{size(f.size)}</td>
+                  <td style={{ width: 40 }}><a className="s-btn small" href={base + "/" + f.name} download title={f.name + " 받기"}>⤓</a></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+        <section className="s-card">
+          <h2>현실 조건</h2>
+          <table className="s-table boxed">
+            <thead><tr><th>조건</th><th>로컬</th><th>SIL</th></tr></thead>
+            <tbody>
+              {REALISM_ROWS.map(([k, label, fmt]) => {
+                const differs = m.realism.local[k] !== m.realism.sil[k];
+                return <tr key={k} className={differs ? "diff-row" : undefined}><td>{label}</td><td className="mono">{fmt(m.realism.local[k])}</td><td className="mono">{fmt(m.realism.sil[k])}</td></tr>;
+              })}
+            </tbody>
+          </table>
+        </section>
+      </div>
+      <div className="ov-side">
+        <section className="s-card">
+          <h2>장면</h2>
+          <dl className="s-dl">
+            <dt>시나리오</dt><dd>{m.scenario.title || m.scenario.key} <span className="faint mono">{m.scenario.key}</span></dd>
+            <dt>파라미터</dt><dd className="mono">{m.scenario.parameter}={m.scenario.parameter_value}</dd>
+            <dt>seed</dt><dd className="mono">SIL {m.seed} · 로컬 {m.local_seed}</dd>
+            <dt>시뮬레이터</dt><dd>{shortSim(m.simulator)} <span className="faint">({m.backend})</span></dd>
+          </dl>
+        </section>
+        <section className="s-card">
+          <h2>차량</h2>
+          <dl className="s-dl">
+            <dt>크기</dt><dd className="mono">{m.vehicle.length_m} × {m.vehicle.width_m} m</dd>
+            <dt>속도</dt><dd className="mono">{+m.vehicle.ego_speed_mps.toFixed(1)} m/s ({Math.round(m.vehicle.ego_speed_mps * 3.6)} km/h)</dd>
+            {m.vehicle.mass_kg != null && <><dt>질량</dt><dd className="mono">{m.vehicle.mass_kg} kg</dd></>}
+          </dl>
+        </section>
+        <section className="s-card">
+          <h2>버전</h2>
+          <dl className="s-dl">
+            <dt>스택</dt><dd className="mono">{m.code_versions.stack}</dd>
+            <dt>fidelity</dt><dd className="mono">{m.code_versions.fidelity_revision}</dd>
+            <dt>변환기</dt><dd className="mono">{m.code_versions.converter}</dd>
+            <dt>형식</dt><dd className="mono">{m.schema_version} · {m.code_versions.telemetry}</dd>
+          </dl>
+        </section>
+      </div>
     </div>
   );
 }

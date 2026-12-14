@@ -1,0 +1,98 @@
+variable "region" {
+  description = "AWS region. us-east-1 has the widest Bedrock model choice."
+  type        = string
+  default     = "us-east-1"
+}
+
+variable "project" {
+  description = "Name prefix for every resource (lowercase letters, digits, '-')."
+  type        = string
+  default     = "handoff"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{1,20}$", var.project))
+    error_message = "project must be 2-21 lowercase letters, digits or '-', starting with a letter."
+  }
+}
+
+variable "image_tag" {
+  description = "Tag of the pipeline and web images in ECR. scripts/deploy sets it to the git commit."
+  type        = string
+  default     = "latest"
+}
+
+variable "llm_provider" {
+  description = "HANDOFF_LLM_PROVIDER for the investigation agents: bedrock or mock (offline, no model call)."
+  type        = string
+  default     = "bedrock"
+
+  validation {
+    condition     = contains(["bedrock", "mock"], var.llm_provider)
+    error_message = "llm_provider must be bedrock or mock."
+  }
+}
+
+variable "bedrock_model_id" {
+  description = "Bedrock model or inference profile ID. Check the exact ID in the Bedrock console (Model catalog)."
+  type        = string
+  default     = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+}
+
+variable "bedrock_region" {
+  description = "Region for Bedrock calls. Empty means the same as region."
+  type        = string
+  default     = ""
+}
+
+variable "allowed_cidrs" {
+  description = "Who may open the web page (ALB port 80). Put your own IP as x.x.x.x/32 to keep the demo private."
+  type        = list(string)
+  default     = ["0.0.0.0/0"]
+}
+
+variable "db_instance_class" {
+  description = "RDS instance size. db.t4g.micro is the smallest (free-tier eligible)."
+  type        = string
+  default     = "db.t4g.micro"
+}
+
+variable "db_backup_retention_days" {
+  description = "RDS automated backup days. 0 turns backups off (cheapest; fine for a demo)."
+  type        = number
+  default     = 1
+}
+
+variable "api_cpu" {
+  type    = number
+  default = 512
+}
+
+variable "api_memory" {
+  type    = number
+  default = 1024
+}
+
+variable "worker_cpu" {
+  type    = number
+  default = 512
+}
+
+variable "worker_memory" {
+  type    = number
+  default = 1024
+}
+
+variable "web_cpu" {
+  type    = number
+  default = 256
+}
+
+variable "web_memory" {
+  type    = number
+  default = 512
+}
+
+variable "log_retention_days" {
+  type    = number
+  default = 7
+}

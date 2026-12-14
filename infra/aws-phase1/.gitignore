@@ -1,0 +1,5 @@
+terraform/.terraform/
+terraform/backend.hcl
+terraform/terraform.tfvars
+terraform/*.tfstate*
+scripts/.last-image-tag

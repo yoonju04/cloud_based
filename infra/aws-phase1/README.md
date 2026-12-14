@@ -1,0 +1,131 @@
+# AWS 1단계 배포 (ECS Fargate · RDS · S3 · SQS · Bedrock)
+
+지금 PC에서 Docker로 돌리던 구성(`pipeline/docker-compose.yml` + `apps/web`)을 **그대로** AWS에 올리는 폴더예요.
+로직은 바꾸지 않고, 큐와 저장소 연결만 AWS 서비스로 바꿨어요.
+
+> `infra/terraform/` (stacks 01~06)는 예전 설계(p1/p2, Step Functions) 스케치라서 건드리지 않았어요.
+> 이 폴더는 그와 별개로, 지금 코드(`pipeline/handoff`)를 바로 배포하는 독립된 Terraform 루트예요.
+> 2단계(API Gateway, Step Functions, AgentCore 등)로 갈 때 저 스케치를 참고하면 돼요.
+
+## Terraform이 뭐예요?
+
+AWS 콘솔에서 서버·DB를 하나씩 클릭해서 만드는 대신, "이런 걸 만들어 줘"를 `.tf` 파일에 적어 두는 도구예요.
+
+- `terraform apply`: 파일에 적힌 대로 AWS에 만들거나 고쳐요. 실행 전에 무엇을 만들지 보여주고 `yes`를 물어봐요.
+- `terraform destroy`: 만든 걸 전부 지워요. 데모가 끝나면 이걸로 비용을 멈춰요.
+- **state(상태 파일)**: Terraform이 "내가 뭘 만들었는지" 적어 두는 파일이에요. 잃어버리지 않게 S3 버킷에 저장해요(`bootstrap-state` 스크립트가 만들어 줘요).
+
+## 무엇이 무엇으로 바뀌나
+
+| 로컬 (docker-compose) | AWS | 하는 일 |
+|---|---|---|
+| `api` 컨테이너 | **ECS Fargate** 서비스 `api` | FastAPI (`python -m handoff.api`). 서버 관리 없이 컨테이너만 실행 |
+| `worker` 컨테이너 | ECS Fargate 서비스 `worker` | 큐에서 케이스를 꺼내 조사 에이전트·재현 실험 실행 |
+| `npm run dev` (apps/web) | ECS Fargate 서비스 `web` | Next.js 화면 |
+| localhost 포트 | **ALB** (로드밸런서) | 인터넷 주소 하나. `/v1/*`는 API로, 나머지는 웹으로 보냄 |
+| Postgres | **RDS Postgres 16** (db.t4g.micro) | 케이스·진단·감사 로그 DB. 행 단위 보안(RLS) 그대로 |
+| MinIO | **S3** 버킷 | 캡슐 파일(텔레메트리, manifest) 저장 |
+| Redis 큐 | **SQS** + **DLQ** | 조사 작업 큐. 3번 실패한 작업은 DLQ(실패함)로 |
+| 코드 속 비밀번호 | **Secrets Manager** | DB 접속 주소·비밀번호 |
+| `HANDOFF_LLM_PROVIDER=mock` | **Bedrock** (Claude Haiku 4.5) | 조사 에이전트의 LLM |
+| 터미널 로그 | **CloudWatch Logs** `/ecs/handoff` | 컨테이너 로그 |
+| 로컬 이미지 | **ECR** | Docker 이미지 저장소 |
+| — | **VPC** (공개 서브넷 2개, NAT 없음) | 네트워크. NAT(월 ~$32)를 안 쓰려고 태스크에 공인 IP를 주고, 보안그룹으로 ALB에서 오는 요청만 받게 막음 |
+| — | **IAM 역할** | 컨테이너가 S3·SQS·Bedrock만 쓸 수 있게 하는 권한 |
+
+코드에서 바뀐 것(환경변수로 선택, 로컬 compose는 그대로 동작):
+
+- `HANDOFF_QUEUE_BACKEND=sqs` + `SQS_QUEUE_URL` / `SQS_DLQ_URL` → `SQSQueue`
+- `HANDOFF_OBJECT_STORE=s3` → 진짜 S3 (키 없이 태스크 역할 권한 사용)
+- `HANDOFF_APP_DB_PASSWORD` → RLS용 `handoff_app` 계정 비밀번호. RDS 관리자 계정은 슈퍼유저가 아니라서, 재시작할 때 예전 코드가 `ALTER ROLE ... NOSUPERUSER`에서 실패하던 걸 고쳤어요.
+- `BEDROCK_MODEL_ID`, `BEDROCK_REGION` → Bedrock 모델과 리전
+- 재현 실험은 컨테이너 안에서 **Python 시뮬레이터**(`HANDOFF_SIM_BACKEND=python`)를 써요. esmini는 이미지에 넣지 않았어요.
+
+## 준비물 (한 번만)
+
+1. **AWS 계정**: https://aws.amazon.com 에서 가입(카드 필요).
+2. **IAM 사용자 + 액세스 키**: 콘솔 → IAM → Users → Create user. 데모용이면 `AdministratorAccess` 정책을 붙이는 게 제일 간단해요. 만든 뒤 Security credentials → Create access key (CLI용).
+3. **예산 알림**(권장): 콘솔 → Billing → Budgets → 월 $50 같은 알림 만들기.
+4. **설치** (Windows):
+   - AWS CLI v2: `winget install Amazon.AWSCLI`
+   - Terraform 1.10 이상: `winget install Hashicorp.Terraform`
+   - Docker Desktop: `winget install Docker.DockerDesktop` (설치 후 실행해 두기)
+   - 새 PowerShell 창을 열고 확인: `aws --version`, `terraform version`, `docker version`
+5. **로그인**: `aws configure` → 액세스 키, 시크릿 키, 리전 `us-east-1`, 출력 `json`. 확인: `aws sts get-caller-identity`
+6. **Bedrock 모델 사용**: 콘솔 → Amazon Bedrock (리전 us-east-1) → Model catalog에서 Claude Haiku 4.5를 열어 사용 가능한지 확인해요. Anthropic 모델은 처음 쓸 때 사용 목적 양식을 내야 할 수 있어요. 정확한 모델 ID(`us.anthropic.claude-haiku-4-5-20251001-v1:0` 같은 inference profile ID)도 여기서 확인하고, 다르면 아래 `bedrock_model_id`를 바꿔요.
+
+## 배포 순서 (PowerShell, 레포 루트에서)
+
+```powershell
+cd C:Usersomendevcloud_based        # 레포 위치에 맞게
+git checkout aws-phase1
+cd infraaws-phase1scripts
+
+# (처음 한 번) 스크립트 실행 허용
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+
+# 0) Bedrock이 내 계정에서 호출되는지 먼저 확인 ("ok"가 나오면 성공)
+.edrock-check.ps1
+
+# 1) Terraform 상태 버킷 만들기 + terraform init (계정당 한 번)
+.ootstrap-state.ps1
+
+# 2) 배포: ECR 생성 → 이미지 빌드·푸시 → 전체 apply → 서비스 안정화 대기
+#    중간에 Terraform이 만들 목록을 보여주면 yes 입력. 첫 배포는 RDS 때문에 15~20분.
+.deploy.ps1
+
+# 끝나면 "ready: http://handoff-alb-....elb.amazonaws.com" 이 출력돼요. 브라우저로 열기.
+```
+
+macOS/Linux/WSL이면 같은 이름의 `.sh` 스크립트를 쓰면 돼요 (`./bedrock-check.sh`, `./bootstrap-state.sh`, `./deploy.sh`).
+
+설정 바꾸기: `terraform\terraform.tfvars.example`을 `terraform.tfvars`로 복사해서 수정해요. 리전·프로젝트 이름은 환경변수(`$env:AWS_REGION`, `$env:PROJECT`)로 바꿔요.
+
+- Bedrock이 아직 안 되면: `terraform.tfvars`에 `llm_provider = "mock"` 넣고 다시 `.\deploy.ps1`. 모델 호출 없이 데모가 돌아가요.
+- 나만 보게 하려면: `allowed_cidrs = ["내IP/32"]` (내 IP는 https://checkip.amazonaws.com).
+
+코드를 고친 뒤 다시 올릴 때도 `.\deploy.ps1` 한 번이면 돼요(새 이미지 태그로 ECS가 교체돼요).
+
+## 데모 해보기
+
+1. 브라우저에서 출력된 주소를 열어요.
+2. **Runs** 화면에서 SIMPHERA 런(`cut_in_carla_sil` 등)을 눌러 케이스를 만들어요. 큐(SQS) → worker → Bedrock 조사 → 결과가 화면에 나타나요.
+3. PC에서 픽스처를 직접 넣을 수도 있어요 (pipeline 폴더, Python 패키지 설치된 상태):
+   `python -m handoff.cli ingest fixtures/capsules/cut_in_gap_m_14_seed1 --api http://<ALB주소>`
+
+## 문제 생겼을 때
+
+- 로그 보기: `aws logs tail /ecs/handoff --since 15m --follow` (`api/`, `worker/`, `web/` 접두사로 구분)
+- 서비스 상태: 콘솔 → ECS → Clusters → handoff → Services → Events 탭
+- 실패한 작업: 콘솔 → SQS → `handoff-events-dlq` → Send and receive messages → Poll (`dlq_reason`에 에러가 적혀 있어요)
+- 컨테이너 안에 들어가기: `aws ecs execute-command --cluster handoff --task <태스크ID> --container worker --interactive --command sh` (Session Manager 플러그인 필요)
+
+## 대략적인 비용 (us-east-1, 켜 두면)
+
+| 항목 | 월 |
+|---|---|
+| ALB | ~$18 |
+| Fargate (api 0.5vCPU/1GB, worker 0.5/1GB, web 0.25/0.5GB) | ~$45 |
+| 공인 IPv4 (태스크 3 + ALB 2) | ~$18 |
+| RDS db.t4g.micro + 20GB | ~$14 |
+| S3, SQS, ECR, Secrets Manager, CloudWatch | ~$2 |
+| Bedrock (Haiku, 데모 수십 건) | 몇 센트~$1 |
+| **합계** | **약 $90/월 ≈ 하루 $3** |
+
+프리 티어(가입 12개월 등)면 RDS·ALB 일부가 무료일 수 있어요. 데모가 끝나면 바로 지우는 게 제일 싸요.
+
+## 지우기
+
+```powershell
+cd infraaws-phase1scripts
+.destroy.ps1      # yes 입력. DB, 버킷 내용, 이미지까지 전부 삭제
+```
+
+Terraform 상태 버킷(거의 0원)은 남겨 둬요. 지우고 싶으면 스크립트가 마지막에 알려주는 명령을 쓰면 돼요.
+
+## 아직 검증 안 된 것
+
+- 실제 AWS 계정에 `terraform apply`는 아직 안 해봤어요(`terraform validate`까지만). 첫 배포에서 권한·네트워크 문제가 몇 개 나올 수 있어요.
+- Bedrock 실제 호출은 이번이 처음이에요. `bedrock-check`로 먼저 확인하고, 에이전트가 기대하는 JSON 형식을 모델이 잘 지키는지는 배포 후 케이스 하나로 확인해야 해요.
+- esmini는 컨테이너에 없어서 재현 실험은 Python 시뮬레이터로 돌아요. 결과가 PC의 esmini 결과와 다를 수 있어요.
+- HTTPS·로그인이 없어요(HTTP 주소만). 데모 동안만 켜 두거나 `allowed_cidrs`로 막아 주세요.

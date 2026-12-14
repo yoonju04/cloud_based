@@ -144,10 +144,11 @@ class MockProvider:
 class BedrockProvider:
     """Amazon Bedrock Runtime Converse. This is the shape AgentCore models use.
 
-    Environment: BEDROCK_MODEL_ID, AWS_REGION, and the standard AWS credential
-    variables. Nothing is read from the repository. Current models are called
-    through an inference profile such as `us.anthropic.claude-opus-5-5`; the
-    bare `anthropic.` id is refused for on-demand calls.
+    Environment: BEDROCK_MODEL_ID, BEDROCK_REGION (falls back to AWS_REGION),
+    and the standard AWS credential variables. On ECS the task role supplies
+    the credentials. Nothing is read from the repository. Current models are
+    called through an inference profile such as `us.anthropic.claude-opus-5-5`;
+    the bare `anthropic.` id is refused for on-demand calls.
     """
 
     # Error codes where sending the same request again fails the same way.
@@ -233,7 +234,8 @@ def bedrock_converse_kwargs(messages: list[dict], tools: list[dict], model_id: s
         if role == "system":
             continue
         if role == "user":
-            converted.append({"role": "user", "content": [{"text": message.get("content") or ""}]})
+            # Converse rejects empty text blocks.
+            converted.append({"role": "user", "content": [{"text": message.get("content") or " "}]})
         elif role == "assistant":
             blocks: list[dict[str, Any]] = []
             if message.get("content"):
@@ -243,7 +245,7 @@ def bedrock_converse_kwargs(messages: list[dict], tools: list[dict], model_id: s
             if blocks:
                 converted.append({"role": "assistant", "content": blocks})
         elif role == "tool":
-            block = {"toolResult": {"toolUseId": message["tool_call_id"], "content": [{"text": message.get("content") or ""}]}}
+            block = {"toolResult": {"toolUseId": message["tool_call_id"], "content": [{"text": message.get("content") or " "}]}}
             # Converse wants the results of parallel tool calls in one user message.
             if converted and converted[-1]["role"] == "user" and "toolResult" in converted[-1]["content"][0]:
                 converted[-1]["content"].append(block)

@@ -79,6 +79,11 @@ def _font() -> str | None:
     return next((f for f in FONTS if f and Path(f).is_file()), None)
 
 
+def _font_arg(path: str) -> str:
+    """A font path for drawtext: forward slashes, and the drive colon escaped (C\\:/Windows/...), or Windows paths break the filter."""
+    return path.replace("\\", "/").replace(":", "\\:")
+
+
 def _esc(text: str) -> str:
     return text.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'").replace("%", "\\%").replace(",", "\\,")
 
@@ -102,7 +107,7 @@ def encode(frames: Path, pattern: str, meta: dict, out: Path, *, crf: int = 28, 
     font = _font()
     if font:
         head, sub = labels(meta)
-        box = f"fontfile='{font}':fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=6"
+        box = f"fontfile='{_font_arg(font)}':fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=6"
         clock = f"t=%{{eif\\:floor(({t0}+n/{fps})*100)/100\\:d}}.%{{eif\\:mod(floor(({t0}+n/{fps})*100)\\,100)\\:d\\:2}} s"
         vf += [f"drawtext={box}:fontsize=17:x=10:y=10:text='{_esc(head)}'", f"drawtext={box}:fontsize=15:x=10:y=40:text='{_esc(sub)}'",
                f"drawtext={box}:fontsize=22:x=w-tw-12:y=h-th-12:text='{clock}'"]

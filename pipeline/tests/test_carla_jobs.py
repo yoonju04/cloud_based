@@ -135,3 +135,11 @@ def test_a_new_case_version_goes_to_carla_and_its_result_is_the_stage5_rerun(cli
     view = client.get(f"/v1/capsules/{key}").json()
     assert view["flow"]["state"] == "passed" and view["flow"]["reruns"][-1]["source"] == "carla_pc"
     assert client.get(f"/v1/capsules/{key}/videos").json()["versions"]["v2"]["sil_carla"]["capsule_key"] == key
+
+
+def test_windows_font_path_is_escaped_for_drawtext():
+    from handoff import videos
+
+    assert videos._font_arg("C:/Windows/Fonts/consola.ttf") == "C\\:/Windows/Fonts/consola.ttf"
+    assert videos._font_arg("C:\\Windows\\Fonts\\consola.ttf") == "C\\:/Windows/Fonts/consola.ttf"
+    assert videos._font_arg("/usr/share/fonts/DejaVuSans.ttf") == "/usr/share/fonts/DejaVuSans.ttf"

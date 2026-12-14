@@ -12,7 +12,9 @@ $PipelineRepo = TfOut "ecr_pipeline_url"
 $WebRepo = TfOut "ecr_web_url"
 $Registry = $PipelineRepo.Split("/")[0]
 
-Exec { aws ecr get-login-password --region $Region | docker login --username AWS --password-stdin $Registry }
+# Pipe inside cmd.exe: Windows PowerShell 5.1 re-encodes text piped between
+# native programs, and ECR then answers the login with 400 Bad Request.
+Exec { cmd /c "aws ecr get-login-password --region $Region | docker login --username AWS --password-stdin $Registry" }
 
 # Fargate runs x86_64 (linux/amd64) here.
 Exec { docker build --platform linux/amd64 -f (Join-Path $RepoRoot "pipeline\Dockerfile") -t "${PipelineRepo}:$Tag" $RepoRoot }

@@ -1,6 +1,5 @@
 # Copy to terraform.tfvars and edit. Every line is optional.
-region           = "us-east-1"
-project          = "handoff"
+# Region and name prefix come from the scripts ($env:AWS_REGION / $env:PROJECT, default us-east-1 / handoff).
 llm_provider     = "bedrock" # "mock" runs the demo with no model call
 bedrock_model_id = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 # allowed_cidrs  = ["203.0.113.7/32"] # only your IP can open the page

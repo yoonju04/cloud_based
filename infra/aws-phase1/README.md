@@ -54,7 +54,7 @@ AWS 콘솔에서 서버·DB를 하나씩 클릭해서 만드는 대신, "이런 
 5. **로그인**: `aws configure` → 액세스 키, 시크릿 키, 리전 `us-east-2`, 출력 `json`. 확인: `aws sts get-caller-identity`
 6. **Bedrock 모델 사용**: 콘솔 → Amazon Bedrock (리전 us-east-2) → Model catalog에서 Claude Haiku 4.5를 열어 사용 가능한지 확인해요. Anthropic 모델은 처음 쓸 때 사용 목적 양식을 내야 할 수 있어요. 정확한 모델 ID(`us.anthropic.claude-haiku-4-5-20251001-v1:0` 같은 inference profile ID)도 여기서 확인하고, 다르면 아래 `bedrock_model_id`를 바꿔요.
 
-7. **내 IP 확인**: https://checkip.amazonaws.com 에 나오는 주소예요. 아래 `allowed_cidrs`에 `/32`를 붙여 넣어요. HTTPS·로그인이 없어서 이 값이 없으면 배포가 멈추게 해 두었어요(`0.0.0.0/0`, 즉 모두에게 열기는 거부).
+7. **내 IP 확인**: https://checkip.amazonaws.com (안 열리면 https://api.ipify.org) 에 나오는 주소예요. 아래 `allowed_cidrs`에 `/32`를 붙여 넣어요. HTTPS·로그인이 없어서 이 값이 없으면 배포가 멈추게 해 두었어요(`0.0.0.0/0`, 즉 모두에게 열기는 거부).
 
 ## 배포 순서 (PowerShell, 레포 루트에서)
 
@@ -95,14 +95,24 @@ macOS/Linux/WSL이면 같은 이름의 `.sh` 스크립트를 쓰면 돼요 (`./b
 
 ## 접속할 IP 추가하기
 
-배포한 PC의 IP만 페이지를 열 수 있어요. 팀원 집이나 발표장에서도 열려면 그쪽 IP를 추가해요.
+`allowed_cidrs`에 적힌 IP만 페이지를 열 수 있어요. IP는 와이파이(장소)를 바꾸면 거의 항상 바뀌어서, 새 곳에서 열 때마다 그곳 IP를 추가해요. 방법은 두 가지예요.
 
-1. 열어야 하는 쪽에서 https://checkip.amazonaws.com 을 열고, 나오는 숫자(`123.45.67.89` 같은 형식)를 배포한 사람에게 보내요.
-2. 배포한 PC에서 `terraform\terraform.tfvars`의 `allowed_cidrs`에 `/32`를 붙여 추가해요.
+### A. 콘솔에서 "내 IP" 추가 (AWS 계정이 있는 팀원, 제일 빠름)
+
+1. AWS 콘솔에서 리전을 **미국 동부(오하이오) us-east-2**로 바꿔요.
+2. **EC2 → 보안 그룹 → `handoff-alb` → 인바운드 규칙 편집 → 규칙 추가**
+3. 유형 **HTTP**, 소스 **내 IP**(지금 IP가 자동으로 들어가요) → **규칙 저장**. 바로 열려요.
+
+콘솔에서 넣은 규칙은 `deploy`·`update-access`를 다시 돌려도 지워지지 않아요. Terraform은 `allowed_cidrs`에서 만든 규칙만 관리해요. 다 쓴 규칙은 같은 화면에서 삭제해요.
+
+### B. `allowed_cidrs`에 추가 (배포한 PC에서, 계속 쓸 IP)
+
+1. 열어야 하는 쪽 IP를 확인해요: https://checkip.amazonaws.com (안 열리면 https://api.ipify.org)
+2. `terraform\terraform.tfvars`의 `allowed_cidrs`에 `/32`를 붙여 추가해요.
    ```hcl
    allowed_cidrs = ["내IP/32", "윤주IP/32", "발표장IP/32"]
    ```
-3. 반영해요. 이미지를 다시 빌드하지 않고 접속 규칙(ALB 보안그룹)만 바꿔서 1~2분이면 끝나요.
+3. 반영해요. 이미지를 다시 빌드하지 않고 접속 규칙만 바꿔서 1~2분이면 끝나요.
    ```powershell
    cd infra\aws-phase1\scripts
    .\update-access.ps1
@@ -119,7 +129,7 @@ macOS/Linux/WSL이면 같은 이름의 `.sh` 스크립트를 쓰면 돼요 (`./b
 | 언제 | 할 일 |
 |---|---|
 | 12/14 | `.\deploy.ps1`로 첫 배포. 케이스 하나로 큐 → worker → Bedrock까지 확인 |
-| 12/15 낮 | 발표장 IP를 `allowed_cidrs`에 추가하고 `.\update-access.ps1` 실행 |
+| 12/15 낮 | 발표장 와이파이에서 콘솔로 "내 IP" 추가 (또는 `allowed_cidrs` + `.\update-access.ps1`) |
 | 12/15 저녁 | 데모 |
 | 12/15 데모 직후 | `.\destroy.ps1`로 전부 삭제 (비용 멈춤) |
 

@@ -48,20 +48,29 @@ resource "aws_security_group" "alb" {
   description = "HTTP from the allowed CIDRs to the load balancer"
   vpc_id      = aws_vpc.main.id
 
-  ingress {
-    description = "HTTP"
-    from_port   = 80
-    to_port     = 80
-    protocol    = "tcp"
-    cidr_blocks = var.allowed_cidrs
-  }
-
   egress {
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
     cidr_blocks = ["0.0.0.0/0"]
   }
+
+  # Ingress lives in the rules below, one per CIDR. Terraform then manages only
+  # those, so a rule someone adds in the console ("My IP") survives a deploy.
+  lifecycle {
+    ignore_changes = [ingress]
+  }
+}
+
+resource "aws_vpc_security_group_ingress_rule" "alb_http" {
+  for_each = toset(var.allowed_cidrs)
+
+  security_group_id = aws_security_group.alb.id
+  description       = "HTTP (allowed_cidrs)"
+  ip_protocol       = "tcp"
+  from_port         = 80
+  to_port           = 80
+  cidr_ipv4         = each.value
 }
 
 resource "aws_security_group" "tasks" {

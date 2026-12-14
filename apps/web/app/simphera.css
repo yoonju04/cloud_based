@@ -442,3 +442,5 @@ body.agent-open .sim { padding-right: 400px; }
 .an-more p { margin: 6px 0; }
 .an-cmp td:first-child { width: 40%; }
 @media (max-width: 760px) { .an-tiles { grid-template-columns: minmax(0, 1fr); } }
+.cp .flash { animation: cp-flash 1.6s ease-out; }
+@keyframes cp-flash { 0%, 40% { background: #ffe08a; } 100% { background: transparent; } }

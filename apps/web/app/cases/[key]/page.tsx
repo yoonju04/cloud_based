@@ -77,6 +77,7 @@ function Case({ id, account }: { id: string; account: Account }) {
   const [tab, setTab] = useState<Tab | null>(null);
   const [agent, setAgent] = useAgentOpen();
   const [applyAsk, setApplyAsk] = useState(0);
+  const [focus, setFocus] = useState<{ path: string; line: number; n: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -184,7 +185,7 @@ function Case({ id, account }: { id: string; account: Account }) {
         {shown === "overview" && <Overview view={view} vids={vids} />}
         {account.role === "dev" && (
           <div hidden={shown !== "code"}>
-            <CodeTab view={view} account={account} onDone={done} now={!passed && view.stage.index === 3} applyAsk={applyAsk} onApplied={() => setApplyAsk(0)} />
+            <CodeTab view={view} account={account} onDone={done} now={!passed && view.stage.index === 3} applyAsk={applyAsk} onApplied={() => setApplyAsk(0)} focus={focus} />
           </div>
         )}
         {shown === "replay" && <ReplayTab view={view} runs={runs} vids={vids} />}
@@ -197,11 +198,14 @@ function Case({ id, account }: { id: string; account: Account }) {
 
       <AgentChat caseKey={view.capsule_key} role={account.role} open={agent} onOpen={() => setAgent(true)} onClose={() => setAgent(false)}
         turnKey={view.stage.state + ":" + (flow?.current ?? "")}
-        onAction={(act) => {
-          if (act === "apply") { go("code"); setApplyAsk((n) => n + 1); }
-          else if (act === "rerun") { go(account.role === "test" ? "verify" : "rerun"); rerun(); }
-          else if (act === "code") go(account.role === "dev" ? "code" : "changes");
-          else if (act === "replay") go("replay");
+        onAction={({ id, target }) => {
+          if (id === "apply") { go("code"); setApplyAsk((n) => n + 1); }
+          else if (id === "rerun") { go(account.role === "test" ? "verify" : "rerun"); rerun(); }
+          else if (id === "code" && account.role === "dev") {
+            go("code");
+            if (target) setFocus((f) => ({ ...target, n: (f?.n ?? 0) + 1 }));
+          } else if (id === "code") go("changes");
+          else if (id === "replay") go("replay");
         }} />
     </div>
   );
@@ -482,8 +486,9 @@ function Versions({ flow }: { flow: Flow }) {
 
 /* ───────────────────────── code ───────────────────────── */
 
-function CodeTab({ view, account, onDone, now, applyAsk, onApplied }: {
+function CodeTab({ view, account, onDone, now, applyAsk, onApplied, focus }: {
   view: CapsuleView; account: Account; onDone: () => void; now: boolean; applyAsk: number; onApplied: () => void;
+  focus: { path: string; line: number; n: number } | null;
 }) {
   const flow = view.flow;
   const a = flow?.analyses.at(-1);
@@ -528,6 +533,13 @@ function CodeTab({ view, account, onDone, now, applyAsk, onApplied }: {
   useEffect(() => {
     if (applyAsk > 0 && applySuggestion()) onApplied();
   }, [applyAsk, applySuggestion, onApplied]);
+
+  // The agent asked to show a line: open that file in the current version.
+  useEffect(() => {
+    if (!focus) return;
+    setVersion(null);
+    setPath(focus.path);
+  }, [focus]);
 
   if (!flow || !a) return <p className="muted">AI 분석 뒤에 열려요.</p>;
 
@@ -590,7 +602,8 @@ function CodeTab({ view, account, onDone, now, applyAsk, onApplied }: {
             {open && <button className="s-btn ghost small" onClick={() => downloadText(open.split("/").at(-1)!, files?.[open] ?? source)}>⤓ 받기</button>}
             {!editable && <span className="faint">읽기 전용</span>}
           </div>
-          {files ? <CodePane path={open} source={source} highlight={hl} changed={changedHere} editable={editable} onChange={(src) => setEdited({ ...edited, [open]: src })} /> : <p className="muted">불러오는 중…</p>}
+          {files ? <CodePane path={open} source={source} highlight={hl} changed={changedHere} editable={editable} onChange={(src) => setEdited({ ...edited, [open]: src })}
+            jump={focus && focus.path === open ? { line: focus.line, n: focus.n } : undefined} /> : <p className="muted">불러오는 중…</p>}
           <div className="cx-legend faint"><i className="hl" /> AI 의심 <i className="ch" /> 수정됨</div>
           {editable && (
             <div className="cx-send">

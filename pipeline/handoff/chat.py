@@ -164,7 +164,15 @@ def _actions(text: str, view: dict, role: str) -> list[dict]:
         out.append({"id": "apply", "label": "제안 적용"})
     if role == "test" and stage == "rerun":
         out.append({"id": "rerun", "label": f"{flow.get('current')} 재실행"})
-    out.append({"id": "code", "label": "코드 열기"})
+    suspect = ((flow.get("analyses") or [{}])[-1] or {}).get("suspect")
+    if role == "dev" and suspect:
+        # Open the file at the line the analysis points to, and say so on the button.
+        line = suspect.get("definition_line") or suspect["lines"][0]
+        out.append({"id": "code", "label": f"{suspect['path'].split('/')[-1]} {line}줄 보기", "target": {"path": suspect["path"], "line": line}})
+    elif role == "test" and len(flow.get("versions") or []) > 1:
+        out.append({"id": "code", "label": "바뀐 줄 보기"})
+    else:
+        out.append({"id": "code", "label": "코드 열기"})
     if re.search(r"영상|리플레이|어떻게 부딪|장면", text):
         out.append({"id": "replay", "label": "리플레이 보기"})
     return out

@@ -1,7 +1,7 @@
 variable "region" {
-  description = "AWS region. us-east-1 has the widest Bedrock model choice."
+  description = "AWS region. us-east-2 is where the team checked Bedrock model access."
   type        = string
-  default     = "us-east-1"
+  default     = "us-east-2"
 }
 
 variable "project" {

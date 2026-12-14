@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPTS_DIR/../../.." && pwd)"
 TF_DIR="$SCRIPTS_DIR/../terraform"
-REGION="${AWS_REGION:-us-east-1}"
+REGION="${AWS_REGION:-us-east-2}"
 PROJECT="${PROJECT:-handoff}"
 export AWS_REGION="$REGION"
 TF_VARS=(-var "region=$REGION" -var "project=$PROJECT")

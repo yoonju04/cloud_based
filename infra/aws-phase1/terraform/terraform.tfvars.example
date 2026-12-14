@@ -1,5 +1,5 @@
 # Copy to terraform.tfvars and edit. allowed_cidrs is required; the rest is optional.
-# Region and name prefix come from the scripts ($env:AWS_REGION / $env:PROJECT, default us-east-1 / handoff).
+# Region and name prefix come from the scripts ($env:AWS_REGION / $env:PROJECT, default us-east-2 / handoff).
 allowed_cidrs    = ["203.0.113.7/32"] # replace with your IP (https://checkip.amazonaws.com) + /32
 llm_provider     = "bedrock"          # "mock" runs the demo with no model call
 bedrock_model_id = "us.anthropic.claude-haiku-4-5-20251001-v1:0"

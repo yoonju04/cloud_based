@@ -4,7 +4,7 @@ $ErrorActionPreference = "Stop"
 $ScriptsDir = $PSScriptRoot
 $RepoRoot = (Resolve-Path (Join-Path $ScriptsDir "..\..\..")).Path
 $TfDir = (Resolve-Path (Join-Path $ScriptsDir "..\terraform")).Path
-$Region = if ($env:AWS_REGION) { $env:AWS_REGION } else { "us-east-1" }
+$Region = if ($env:AWS_REGION) { $env:AWS_REGION } else { "us-east-2" }
 $Project = if ($env:PROJECT) { $env:PROJECT } else { "handoff" }
 $env:AWS_REGION = $Region
 $TfVars = @("-var", "region=$Region", "-var", "project=$Project")

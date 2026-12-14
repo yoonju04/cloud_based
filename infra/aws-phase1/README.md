@@ -51,8 +51,8 @@ AWS 콘솔에서 서버·DB를 하나씩 클릭해서 만드는 대신, "이런 
    - Terraform 1.10 이상: `winget install Hashicorp.Terraform`
    - Docker Desktop: `winget install Docker.DockerDesktop` (설치 후 실행해 두기)
    - 새 PowerShell 창을 열고 확인: `aws --version`, `terraform version`, `docker version`
-5. **로그인**: `aws configure` → 액세스 키, 시크릿 키, 리전 `us-east-1`, 출력 `json`. 확인: `aws sts get-caller-identity`
-6. **Bedrock 모델 사용**: 콘솔 → Amazon Bedrock (리전 us-east-1) → Model catalog에서 Claude Haiku 4.5를 열어 사용 가능한지 확인해요. Anthropic 모델은 처음 쓸 때 사용 목적 양식을 내야 할 수 있어요. 정확한 모델 ID(`us.anthropic.claude-haiku-4-5-20251001-v1:0` 같은 inference profile ID)도 여기서 확인하고, 다르면 아래 `bedrock_model_id`를 바꿔요.
+5. **로그인**: `aws configure` → 액세스 키, 시크릿 키, 리전 `us-east-2`, 출력 `json`. 확인: `aws sts get-caller-identity`
+6. **Bedrock 모델 사용**: 콘솔 → Amazon Bedrock (리전 us-east-2) → Model catalog에서 Claude Haiku 4.5를 열어 사용 가능한지 확인해요. Anthropic 모델은 처음 쓸 때 사용 목적 양식을 내야 할 수 있어요. 정확한 모델 ID(`us.anthropic.claude-haiku-4-5-20251001-v1:0` 같은 inference profile ID)도 여기서 확인하고, 다르면 아래 `bedrock_model_id`를 바꿔요.
 
 7. **내 IP 확인**: https://checkip.amazonaws.com 에 나오는 주소예요. 아래 `allowed_cidrs`에 `/32`를 붙여 넣어요. HTTPS·로그인이 없어서 이 값이 없으면 배포가 멈추게 해 두었어요(`0.0.0.0/0`, 즉 모두에게 열기는 거부).
 
@@ -118,7 +118,7 @@ macOS/Linux/WSL이면 같은 이름의 `.sh` 스크립트를 쓰면 돼요 (`./b
 - 실패한 작업: 콘솔 → SQS → `handoff-events-dlq` → Send and receive messages → Poll (`dlq_reason`에 에러가 적혀 있어요)
 - 컨테이너 안에 들어가기: `aws ecs execute-command --cluster handoff --task <태스크ID> --container worker --interactive --command sh` (Session Manager 플러그인 필요)
 
-## 대략적인 비용 (us-east-1, 켜 두면)
+## 대략적인 비용 (us-east-2, 켜 두면)
 
 | 항목 | 월 |
 |---|---|

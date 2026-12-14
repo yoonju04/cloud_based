@@ -1,6 +1,6 @@
 # Copy to backend.hcl (scripts/bootstrap-state writes it for you).
-bucket       = "handoff-tfstate-123456789012-us-east-1"
+bucket       = "handoff-tfstate-123456789012-us-east-2"
 key          = "aws-phase1/terraform.tfstate"
-region       = "us-east-1"
+region       = "us-east-2"
 encrypt      = true
 use_lockfile = true

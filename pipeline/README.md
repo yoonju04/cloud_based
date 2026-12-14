@@ -205,6 +205,8 @@ Tool definitions are MCP-style (`name`, `description`, `inputSchema`) in `TOOL_S
 
 The rules alone agree with the experiments on 15 of the 18 captures.
 
+A rerun of gpt-5.4 on the 7 fixtures x 3 on 2026-12-13 gave the same 18/21 and 21/21 with no run lacking an answer, and used 210,199 input and 21,292 output tokens: about 10,000 in and 1,000 out per capsule. Input dominates because every turn sends the conversation and the tool results again. These counts are the baseline for comparing Bedrock models by cost.
+
 The prompt was written while looking at the 7 fixtures. The 18 captures (not in this repository) were not used for that, but they are the same two scenarios with other distances and seeds. They are scored against our own experiments, so the last column shows how well a model reads the experiments, not whether these are right. The models' answers do not change the stored conclusion.
 
 ### Switching the provider

@@ -1,4 +1,5 @@
 import json
+import os
 import urllib.error
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from handoff.convert import capsule_from_sil_run, load_capsule_dir
 from handoff.harness import AgentLimitError, Limits, is_known, run_agents
 from handoff.llm import BedrockProvider, LLMResult, MockProvider, bedrock_converse_kwargs
 from handoff.policy import PolicyBroker
-from handoff.reproduction import Experiments, conclude, default_backend, judge
+from handoff.reproduction import Experiments, SimulatorMissing, conclude, default_backend, judge
 from handoff.resources import Settings, build_services
 from handoff.rules import diagnose_capsule
 from handoff.workflow import process_one, submit
@@ -252,11 +253,21 @@ def test_a_car_seen_early_and_then_hidden_is_a_perception_case():
     assert diagnose_capsule(load_capsule_dir(CARLA_HIDDEN)).primary_layer == "perception"
 
 
+def test_without_esmini_the_experiments_stop_instead_of_switching_quietly(monkeypatch):
+    monkeypatch.delenv("HANDOFF_SIM_BACKEND")
+    monkeypatch.setenv("ESMINI_LIB_PATH", "missing.dll")
+    with pytest.raises(SimulatorMissing, match="HANDOFF_SIM_BACKEND=python"):
+        Experiments(load_capsule_dir(CUT_IN))
+    monkeypatch.setenv("HANDOFF_SIM_BACKEND", "python")
+    assert default_backend() == "python"
+
+
 @pytest.mark.parametrize("folder", sorted((FIXTURES / "carla").iterdir()), ids=lambda f: f.name)
 def test_a_carla_failure_is_reproduced_on_esmini(folder, monkeypatch):
     monkeypatch.delenv("HANDOFF_SIM_BACKEND")
-    if default_backend() != "esmini":
+    if not Path(os.environ.get("ESMINI_LIB_PATH") or "missing").is_file():
         pytest.skip("needs ESMINI_LIB_PATH")
+    assert default_backend() == "esmini"
     capsule = load_capsule_dir(folder)
     found = Experiments(capsule).finish()
     assert found["reproduce"]["status"] == "supported"

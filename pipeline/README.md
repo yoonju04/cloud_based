@@ -120,7 +120,7 @@ python -m handoff.cli handoff <capsule_key>                        # print the p
 
 The case is kept in `var/` (`HANDOFF_VAR_DIR`). `--provider openai --model <id>` uses a real model. A SIL record without a local run gets one from the developer's own simulator. On the API the same steps are `GET /v1/capsules/{key}/handoff`, `POST .../sil-simulator/decision` (`{"approved": true, "by": "name"}`), and `POST .../sil-simulator/result`. The approval is recorded with the name that was given; there is no login yet.
 
-The experiments run on esmini when `ESMINI_LIB_PATH` names the library, otherwise in the Python world of `fidelity`. `HANDOFF_SIM_BACKEND` chooses one. The container image has no esmini. CARLA is never needed on the laptop.
+The experiments run on esmini, found through `ESMINI_LIB_PATH`. Without it `serve`, `investigate`, and `eval` stop with an error instead of switching quietly; `HANDOFF_SIM_BACKEND=python` picks the Python world of `fidelity` on purpose (the unit tests and the container do this, since the image has no esmini). CARLA is never needed on the laptop.
 
 ## Tests, without Docker
 

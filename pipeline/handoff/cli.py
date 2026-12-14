@@ -141,6 +141,9 @@ def _serve(port: int, provider: str | None) -> int:
     from handoff.api import create_app
     from handoff.workflow import process_one
 
+    from handoff.reproduction import default_backend
+
+    print(f"experiments run on {default_backend()}")  # stops here when esmini is missing
     services = _laptop(provider)
     stop = threading.Event()
 

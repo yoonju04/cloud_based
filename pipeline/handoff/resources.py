@@ -1,6 +1,7 @@
 """Local replacements for EventBridge, SQS (+ DLQ), S3, and the LLM client.
 
 Interfaces are small on purpose. Compose wires Redis, MinIO, and Postgres.
+AWS (infra/aws-phase1) wires real SQS, S3, and RDS through the same methods.
 Tests wire the in-memory implementations of the same methods.
 """
 
@@ -30,10 +31,16 @@ class Settings:
     s3_secret_key: str = ""
     s3_region: str = "us-east-1"
     redis_url: str | None = None
+    object_store: str = "auto"
+    queue_backend: str = "auto"
+    sqs_queue_url: str | None = None
+    sqs_dlq_url: str | None = None
+    sqs_wait_seconds: int = 10
     llm_provider: str = "mock"
     tenant: str = "demo"
     bedrock_model_id: str | None = None
     aws_region: str = "us-east-1"
+    bedrock_region: str | None = None
     openai_api_key: str | None = None
     openai_base_url: str = "https://api.openai.com/v1"
     openai_model: str = "gpt-4.1-mini"
@@ -49,10 +56,16 @@ class Settings:
             s3_secret_key=os.environ.get("S3_SECRET_KEY", ""),
             s3_region=os.environ.get("S3_REGION", "us-east-1"),
             redis_url=os.environ.get("REDIS_URL") or None,
+            object_store=os.environ.get("HANDOFF_OBJECT_STORE", "auto"),
+            queue_backend=os.environ.get("HANDOFF_QUEUE_BACKEND", "auto"),
+            sqs_queue_url=os.environ.get("SQS_QUEUE_URL") or None,
+            sqs_dlq_url=os.environ.get("SQS_DLQ_URL") or None,
+            sqs_wait_seconds=int(os.environ.get("SQS_WAIT_SECONDS", "10")),
             llm_provider=os.environ.get("HANDOFF_LLM_PROVIDER", "mock"),
             tenant=os.environ.get("HANDOFF_TENANT", "demo"),
             bedrock_model_id=os.environ.get("BEDROCK_MODEL_ID") or None,
             aws_region=os.environ.get("AWS_REGION", "us-east-1"),
+            bedrock_region=os.environ.get("BEDROCK_REGION") or None,
             openai_api_key=os.environ.get("OPENAI_API_KEY") or None,
             openai_base_url=os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"),
             openai_model=os.environ.get("OPENAI_MODEL", "gpt-4.1-mini"),
@@ -100,7 +113,11 @@ class FileObjectStore:
 
 
 class S3ObjectStore:
-    """MinIO locally, S3 later. `endpoint_url` is set only for MinIO."""
+    """MinIO locally, Amazon S3 on AWS. `endpoint_url` is set only for MinIO.
+
+    With no keys in the environment boto3 uses the default credential chain,
+    which on ECS Fargate is the task role.
+    """
 
     def __init__(self, settings: Settings) -> None:
         import boto3
@@ -113,7 +130,8 @@ class S3ObjectStore:
             aws_access_key_id=settings.s3_access_key or None,
             aws_secret_access_key=settings.s3_secret_key or None,
             region_name=settings.s3_region,
-            config=Config(s3={"addressing_style": "path"}),
+            # MinIO needs path-style URLs; real S3 prefers virtual-hosted ones.
+            config=Config(s3={"addressing_style": "path" if settings.s3_endpoint_url else "virtual"}),
         )
 
     def ensure_bucket(self) -> None:
@@ -159,6 +177,7 @@ class S3ObjectStore:
 class Message:
     queue: str
     body: dict[str, Any]
+    receipt: str | None = None  # SQS receipt handle, needed to delete (ack) the message
 
 
 class Queue(Protocol):
@@ -226,6 +245,59 @@ class RedisQueue:
         self.publish(DLQ_NAME, body)
 
 
+class SQSQueue:
+    """Amazon SQS with a dead-letter queue.
+
+    A received message stays invisible to other workers until `ack` deletes it
+    or the visibility timeout runs out, so a crashed worker does not lose it.
+    `dead_letter` sends to the DLQ explicitly (with the reason); the queue's
+    redrive policy is the safety net for messages that crash the worker.
+    """
+
+    def __init__(self, queue_url: str, dlq_url: str | None, region: str, wait_seconds: int = 10, client: Any = None) -> None:
+        if client is None:
+            import boto3
+
+            client = boto3.client("sqs", region_name=region)
+        self.client = client
+        self.urls = {QUEUE_NAME: queue_url}
+        if dlq_url:
+            self.urls[DLQ_NAME] = dlq_url
+        self.wait_seconds = max(0, min(20, int(wait_seconds)))
+
+    def _url(self, queue: str) -> str:
+        try:
+            return self.urls[queue]
+        except KeyError:
+            raise RuntimeError(f"no SQS URL configured for queue {queue}") from None
+
+    def publish(self, queue: str, body: dict) -> None:
+        self.client.send_message(QueueUrl=self._url(queue), MessageBody=json.dumps(body))
+
+    def receive(self, queue: str, timeout: float) -> Message | None:
+        # Long polling: one request waits up to wait_seconds, which keeps an idle worker cheap.
+        wait = max(0, min(20, max(int(timeout), self.wait_seconds)))
+        response = self.client.receive_message(QueueUrl=self._url(queue), MaxNumberOfMessages=1, WaitTimeSeconds=wait)
+        items = response.get("Messages") or []
+        if not items:
+            return None
+        item = items[0]
+        return Message(queue=queue, body=json.loads(item["Body"]), receipt=item["ReceiptHandle"])
+
+    def ack(self, message: Message) -> None:
+        if message.receipt:
+            self.client.delete_message(QueueUrl=self._url(message.queue), ReceiptHandle=message.receipt)
+
+    def dead_letter(self, message: Message, reason: str) -> None:
+        body = dict(message.body)
+        body["dlq_reason"] = reason
+        self.publish(DLQ_NAME, body)
+
+    def depth(self, queue: str) -> int:
+        attributes = self.client.get_queue_attributes(QueueUrl=self._url(queue), AttributeNames=["ApproximateNumberOfMessages"])
+        return int(attributes["Attributes"]["ApproximateNumberOfMessages"])
+
+
 class EventBus:
     """Stand-in for Amazon EventBridge. `put_event` is PutEvents."""
 
@@ -244,7 +316,7 @@ def build_provider(settings: Settings) -> LLMProvider:
     if name == "bedrock":
         if not settings.bedrock_model_id:
             raise RuntimeError("BEDROCK_MODEL_ID is required when HANDOFF_LLM_PROVIDER=bedrock")
-        return BedrockProvider(settings.bedrock_model_id, settings.aws_region)
+        return BedrockProvider(settings.bedrock_model_id, settings.bedrock_region or settings.aws_region)
     if name == "openai":
         if not settings.openai_api_key:
             raise RuntimeError("OPENAI_API_KEY is required when HANDOFF_LLM_PROVIDER=openai")
@@ -273,14 +345,9 @@ def build_services(settings: Settings, *, objects: ObjectStore | None = None, qu
         engine = make_engine(settings.database_url)
     sessions = make_session_factory(engine)
     if objects is None:
-        if settings.s3_endpoint_url:
-            store: ObjectStore = S3ObjectStore(settings)
-            store.ensure_bucket()  # type: ignore[attr-defined]
-            objects = store
-        else:
-            objects = MemoryObjectStore()
+        objects = build_object_store(settings)
     if queue is None:
-        queue = RedisQueue(settings.redis_url) if settings.redis_url else MemoryQueue()
+        queue = build_queue(settings)
     return Services(
         settings=settings,
         engine=engine,
@@ -291,6 +358,36 @@ def build_services(settings: Settings, *, objects: ObjectStore | None = None, qu
         provider=build_provider(settings),
         audit=DbAudit(sessions),
     )
+
+
+def build_object_store(settings: Settings) -> ObjectStore:
+    """HANDOFF_OBJECT_STORE: auto (MinIO when S3_ENDPOINT_URL is set, else memory), s3, or memory."""
+    choice = (settings.object_store or "auto").lower()
+    if choice == "memory":
+        return MemoryObjectStore()
+    if choice == "s3" or (choice == "auto" and settings.s3_endpoint_url):
+        store = S3ObjectStore(settings)
+        store.ensure_bucket()
+        return store
+    if choice != "auto":
+        raise RuntimeError(f"unknown HANDOFF_OBJECT_STORE {settings.object_store}")
+    return MemoryObjectStore()
+
+
+def build_queue(settings: Settings) -> Queue:
+    """HANDOFF_QUEUE_BACKEND: auto (SQS if SQS_QUEUE_URL is set, else Redis if REDIS_URL is set, else memory), sqs, redis, or memory."""
+    choice = (settings.queue_backend or "auto").lower()
+    if choice == "sqs" or (choice == "auto" and settings.sqs_queue_url):
+        if not settings.sqs_queue_url:
+            raise RuntimeError("SQS_QUEUE_URL is required when HANDOFF_QUEUE_BACKEND=sqs")
+        return SQSQueue(settings.sqs_queue_url, settings.sqs_dlq_url, settings.aws_region, settings.sqs_wait_seconds)
+    if choice == "redis" or (choice == "auto" and settings.redis_url):
+        if not settings.redis_url:
+            raise RuntimeError("REDIS_URL is required when HANDOFF_QUEUE_BACKEND=redis")
+        return RedisQueue(settings.redis_url)
+    if choice in {"memory", "auto"}:
+        return MemoryQueue()
+    raise RuntimeError(f"unknown HANDOFF_QUEUE_BACKEND {settings.queue_backend}")
 
 
 def object_key(tenant: str, capsule_key: str, name: str) -> str:

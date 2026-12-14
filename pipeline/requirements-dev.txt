@@ -1,0 +1,3 @@
+-r requirements.txt
+# In-process AWS fakes for tests/test_aws_backends.py
+moto[s3,sqs]==5.0.26

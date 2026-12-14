@@ -133,8 +133,9 @@ class MockProvider:
 class BedrockProvider:
     """Amazon Bedrock Runtime Converse. This is the shape AgentCore models use.
 
-    Environment: BEDROCK_MODEL_ID, AWS_REGION, and the standard AWS credential
-    variables. Nothing is read from the repository.
+    Environment: BEDROCK_MODEL_ID, BEDROCK_REGION (falls back to AWS_REGION),
+    and the standard AWS credential variables. On ECS the task role supplies
+    the credentials. Nothing is read from the repository.
     """
 
     def __init__(self, model_id: str, region: str) -> None:
@@ -145,10 +146,11 @@ class BedrockProvider:
         import boto3
         from botocore.config import Config
 
+        timeout_s = max(1.0, timeout_s)
         client = boto3.client(
             "bedrock-runtime",
             region_name=self.region,
-            config=Config(read_timeout=timeout_s, connect_timeout=min(5.0, timeout_s)),
+            config=Config(read_timeout=timeout_s, connect_timeout=min(5.0, timeout_s), retries={"max_attempts": 3, "mode": "standard"}),
         )
         response = client.converse(**bedrock_converse_kwargs(messages, tools, self.model_id))
         return _from_bedrock(response)
@@ -188,7 +190,8 @@ def bedrock_converse_kwargs(messages: list[dict], tools: list[dict], model_id: s
         if role == "system":
             continue
         if role == "user":
-            converted.append({"role": "user", "content": [{"text": message.get("content") or ""}]})
+            # Converse rejects empty text blocks.
+            converted.append({"role": "user", "content": [{"text": message.get("content") or " "}]})
         elif role == "assistant":
             blocks: list[dict[str, Any]] = []
             if message.get("content"):
@@ -198,7 +201,7 @@ def bedrock_converse_kwargs(messages: list[dict], tools: list[dict], model_id: s
             if blocks:
                 converted.append({"role": "assistant", "content": blocks})
         elif role == "tool":
-            block = {"toolResult": {"toolUseId": message["tool_call_id"], "content": [{"text": message.get("content") or ""}]}}
+            block = {"toolResult": {"toolUseId": message["tool_call_id"], "content": [{"text": message.get("content") or " "}]}}
             # Converse wants the results of parallel tool calls in one user message.
             if converted and converted[-1]["role"] == "user" and "toolResult" in converted[-1]["content"][0]:
                 converted[-1]["content"].append(block)

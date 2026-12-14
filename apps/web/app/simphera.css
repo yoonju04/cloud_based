@@ -389,7 +389,7 @@ body.agent-open .sim { padding-right: 400px; }
 .agx-rail:hover { background: var(--s-accent-bg); }
 .agx-rail.hidden { display: none; }
 .agx-rail-ico { font-size: 15px; }
-.agx-rail-lbl { writing-mode: vertical-rl; font-size: 12px; font-weight: 600; letter-spacing: 0.04em; }
+.agx-rail-lbl { writing-mode: vertical-rl; text-orientation: upright; font-size: 12px; font-weight: 600; letter-spacing: 0; line-height: 1; }
 .agx-rail-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--s-danger); }
 .agx { position: fixed; top: 0; right: 0; bottom: 0; width: 400px; max-width: 100vw; z-index: 40; display: flex; flex-direction: column; background: #fff; border-left: 1px solid var(--s-line); box-shadow: -6px 0 20px rgba(16, 24, 40, 0.08); transform: translateX(100%); visibility: hidden; transition: transform 0.22s ease, visibility 0s linear 0.22s; font-family: "Open Sans", "Segoe UI", "Malgun Gothic", sans-serif; color: var(--s-ink, #3c3c3b); font-size: 13.5px; }
 .agx.open { transform: none; visibility: visible; transition: transform 0.22s ease; }

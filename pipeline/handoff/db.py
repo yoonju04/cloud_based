@@ -7,6 +7,8 @@ tenant_id matches the transaction-local `app.tenant` setting.
 from __future__ import annotations
 
 import json
+import os
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -150,15 +152,27 @@ def init_db(engine) -> None:
     Base.metadata.create_all(engine)
 
 
+def app_role_password() -> str:
+    """Password of the handoff_app login. Compose keeps the old default; AWS sets HANDOFF_APP_DB_PASSWORD."""
+    password = os.environ.get("HANDOFF_APP_DB_PASSWORD") or "handoff"
+    if not re.fullmatch(r"[A-Za-z0-9_-]{6,128}", password):
+        raise RuntimeError("HANDOFF_APP_DB_PASSWORD must be 6-128 letters, digits, '_' or '-'")
+    return password
+
+
 def _ensure_app_role(engine) -> None:
+    password = app_role_password()  # validated above, so it is safe to inline in DDL
     with engine.begin() as connection:
-        connection.execute(text("""
+        # On RDS the admin login is not a superuser, so the ALTER branch must not
+        # name SUPERUSER/BYPASSRLS (only superusers may change those attributes).
+        # The CREATE branch already makes the role NOSUPERUSER NOBYPASSRLS.
+        connection.execute(text(f"""
             DO $$
             BEGIN
               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'handoff_app') THEN
-                CREATE ROLE handoff_app LOGIN PASSWORD 'handoff' NOSUPERUSER NOBYPASSRLS;
+                CREATE ROLE handoff_app LOGIN PASSWORD '{password}' NOSUPERUSER NOBYPASSRLS;
               ELSE
-                ALTER ROLE handoff_app LOGIN PASSWORD 'handoff' NOSUPERUSER NOBYPASSRLS;
+                ALTER ROLE handoff_app LOGIN PASSWORD '{password}';
               END IF;
             END $$;
         """))

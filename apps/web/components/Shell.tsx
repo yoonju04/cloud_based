@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { HOME, lastSeen, markSeen, signOut, useAccount, type Account, type Role } from "../lib/account";
 import { call, caseName, formatTime, type HandoffEvent } from "../lib/handoff";
 
@@ -25,6 +25,7 @@ type Props = { role?: Role; crumbs: ReactNode; children: (account: Account) => R
 
 export function Shell({ role, crumbs, children }: Props) {
   const router = useRouter();
+  const path = usePathname();
   const account = useAccount();
 
   useEffect(() => {
@@ -36,6 +37,7 @@ export function Shell({ role, crumbs, children }: Props) {
 
   if (!account || (role && account.role !== role)) return <div className="sim" />;
 
+  const on = (...prefixes: string[]) => (prefixes.some((p) => path.startsWith(p)) ? " on" : "");
   const item = (ico: string, label: string) => <><span className="s-ico" aria-hidden>{ico}</span><span className="lbl">{label}</span></>;
   return (
     <div className={`sim${closed ? " nav-closed" : ""}`}>
@@ -51,8 +53,11 @@ export function Shell({ role, crumbs, children }: Props) {
         <div className="s-group">Validate</div>
         <span className="s-item off" title="Suites">{item("▭", "Suites")}</span>
         {account.role === "test"
-          ? <Link className="s-item on" href="/runs" title="Runs">{item("☰", "Runs")}</Link>
-          : <Link className="s-item on" href="/inbox" title="Failure handoff">{item("⇄", "Failure handoff")}<span className="new">New</span></Link>}
+          ? <Link className={`s-item${on("/runs", "/cases")}`} href="/runs" title="Runs">{item("☰", "Runs")}</Link>
+          : <Link className={`s-item${on("/inbox", "/cases")}`} href="/inbox" title="Failure handoff">{item("⇄", "Failure handoff")}<span className="new">New</span></Link>}
+        <div className="s-group">Capsule v1</div>
+        <Link className={`s-item${on("/legacy", "/capsules")}`} href="/legacy" title="Inbox">{item("✉", "Inbox")}</Link>
+        <Link className={`s-item${on("/latency")}`} href="/latency" title="Latency">{item("◔", "Latency")}</Link>
       </aside>
       <div className="s-main">
         <header className="s-top">

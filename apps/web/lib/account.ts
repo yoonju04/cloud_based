@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 
 // Demo sign-in. There is no password and no server session: the account only picks the
 // screen and the name written on an approval. Real sign-in (company SSO) decides the team.
@@ -41,3 +41,12 @@ export function lastSeen(account: Account): number {
 export function markSeen(account: Account, id: number) {
   window.localStorage.setItem(`handoff.seen.${account.id}`, String(id));
 }
+
+/** The signed-in account, for screens rendered inside the Shell that are not given it directly (the v1 capsule screens). */
+export const AccountContext = createContext<Account | null>(null);
+
+export function useSignedIn(): Account | null {
+  return useContext(AccountContext);
+}
+
+export const TEAM: Record<Role, string> = { test: "테스트팀", dev: "개발팀" };

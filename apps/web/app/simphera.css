@@ -154,3 +154,40 @@
   .s-hs { overflow-x: auto; }
   .s-hs li { min-width: 92px; }
 }
+
+/* Capsule v1 (윤주's first screens): same content, SIMPHERA colours. globals.css draws them with
+   these variables, so the v1 wrapper only swaps the palette and a few fixed dark colours. */
+.s-v1 {
+  --ink: var(--s-ink); --ink-strong: #15213b; --muted: var(--s-muted); --faint: var(--s-faint);
+  --paper: transparent; --surface: #fff; --raised: #f5f7fa; --line: var(--s-line); --line-strong: #c8c8c8;
+  --red: var(--s-danger); --red-bg: var(--s-danger-bg); --green: var(--s-success); --green-bg: var(--s-success-bg);
+  --blue: var(--s-accent); --blue-bg: var(--s-accent-bg); --amber: var(--s-warning); --amber-bg: var(--s-warning-bg);
+  --radius: 5px;
+  font-size: 13.5px;
+}
+.s-v1 h1, .s-v1 h2, .s-v1 h3 { color: var(--ink-strong); }
+.s-v1 h1 { color: var(--s-accent); font-size: 20px; }
+.s-v1 .inbox { padding: 0; }
+.s-v1 .desk { min-height: 0; background: #fff; border: 1px solid var(--s-line); border-radius: 5px; overflow: hidden; }
+.s-v1 .desk-head { background: #fff; }
+.s-v1 .title-row h1 { font-size: 17px; }
+.s-v1 .tab.on { color: var(--s-accent); font-weight: 600; }
+.s-v1 .inspector { background: #fafbfc; }
+.s-v1 .btn { background: #fff; border-color: #c8c8c8; color: var(--s-ink); font-size: 12.5px; padding: 5px 12px; }
+.s-v1 .btn:hover:not(:disabled) { background: #f2f5f8; border-color: #b5b5b5; color: var(--s-ink); }
+.s-v1 .btn.primary { background: var(--s-accent); border-color: var(--s-accent); color: #fff; }
+.s-v1 .btn.primary:hover:not(:disabled) { background: #307abf; border-color: #307abf; color: #fff; }
+.s-v1 .btn.danger { color: var(--s-danger); }
+.s-v1 .chip { font-family: inherit; }
+.s-v1 .chip.fail, .s-v1 .chip.null, .s-v1 .chip.rejected { color: var(--s-danger); border-color: #f3c5c0; }
+.s-v1 .chip.testing { color: var(--s-accent); border-color: #c4d6ec; }
+.s-v1 .chip.supported { border-color: #bfe0cc; }
+.s-v1 .chip.inconclusive, .s-v1 .chip.wait { border-color: #f0dca8; }
+.s-v1 .error { color: var(--s-danger); border-color: #f3c5c0; }
+.s-v1 .notice { color: var(--s-warning); border-color: #f0dca8; }
+.s-v1 .block.hot { border-color: #f3c5c0; }
+.s-v1 .result.ok { border-color: #bfe0cc; }
+.s-v1 .result.wait { border-color: #f0dca8; }
+.s-v1 .cmd { background: #f5f7fa; }
+.s-v1 th { background: #f5f7fa; }
+.s-v1 .v1-turn { font-size: 12px; color: var(--s-faint); padding: 2px 8px; border: 1px dashed var(--s-line); border-radius: 4px; white-space: nowrap; }

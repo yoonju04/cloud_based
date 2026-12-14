@@ -1,0 +1,4 @@
+{
+  "primary_layer": "control",
+  "rationale": "Same detection time. SIL braking starts late and the sustained pre-impact deceleration stays below the request because contact arrives during the jerk-limited build-up."
+}

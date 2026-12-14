@@ -205,13 +205,30 @@ def test_bedrock_says_why_it_failed_and_does_not_retry_a_denied_model():
             raise ClientError({"Error": {"Code": self.code, "Message": "model is not available"}}, "Converse")
 
     capsule = load_capsule_dir(CUT_IN)
-    for code, calls in (("AccessDeniedException", 1), ("ThrottlingException", 3)):
+    for code, calls, waits in (("AccessDeniedException", 1, []), ("ThrottlingException", 3, [15.0, 30.0])):
         provider = BedrockProvider("us.anthropic.test", "us-east-2")
         client = FakeClient(code)
         provider._client = lambda timeout_s, client=client: client
+        waited = []
         with pytest.raises(AgentLimitError, match=f"Bedrock {code}: model is not available"):
-            run_agents(capsule, provider, wait=lambda s: None)
+            run_agents(capsule, provider, wait=waited.append)
         assert client.calls == calls
+        assert waited == waits  # a per-minute quota is not over a second later
+
+
+def test_bedrock_calls_are_spaced_to_the_requests_per_minute_quota():
+    now, slept = [0.0], []
+    provider = BedrockProvider("us.anthropic.test", "us-east-2", max_rpm=5, clock=lambda: now[0], sleep=lambda s: (slept.append(s), now.__setitem__(0, now[0] + s)))
+
+    class Answer:
+        def converse(self, **kwargs):
+            now[0] += 2  # the model takes 2 s
+            return {"output": {"message": {"role": "assistant", "content": [{"text": "ok"}]}}, "stopReason": "end_turn", "usage": {"inputTokens": 1, "outputTokens": 1}}
+
+    provider._client = lambda timeout_s: Answer()
+    for _ in range(3):
+        provider.complete([{"role": "user", "content": "x"}], [], timeout_s=60)
+    assert slept == [10.0, 10.0]  # 12 s between starts, 2 of them spent in the call
 
 
 def test_numbers_may_be_rounded_but_not_invented():
@@ -257,9 +274,26 @@ def test_without_esmini_the_experiments_stop_instead_of_switching_quietly(monkey
     monkeypatch.delenv("HANDOFF_SIM_BACKEND")
     monkeypatch.setenv("ESMINI_LIB_PATH", "missing.dll")
     with pytest.raises(SimulatorMissing, match="HANDOFF_SIM_BACKEND=python"):
-        Experiments(load_capsule_dir(CUT_IN))
+        Experiments(load_capsule_dir(FIXTURES / "capsules_esmini" / "cut_in_gap_m_10_seed0"))
     monkeypatch.setenv("HANDOFF_SIM_BACKEND", "python")
     assert default_backend() == "python"
+
+
+def test_a_capsule_from_the_python_world_is_reproduced_there_even_with_esmini_set(monkeypatch):
+    monkeypatch.delenv("HANDOFF_SIM_BACKEND")
+    monkeypatch.setenv("ESMINI_LIB_PATH", "esminiLib.dll")  # in esmini the same conditions do not crash
+    assert Experiments(load_capsule_dir(CUT_IN)).backend == "python"
+
+
+@pytest.mark.parametrize("folder", sorted((FIXTURES / "capsules_esmini").iterdir()), ids=lambda f: f.name)
+def test_the_esmini_eval_set_reproduces_on_esmini(folder, monkeypatch):
+    monkeypatch.delenv("HANDOFF_SIM_BACKEND")
+    if not Path(os.environ.get("ESMINI_LIB_PATH") or "missing").is_file():
+        pytest.skip("needs ESMINI_LIB_PATH")
+    experiments = Experiments(load_capsule_dir(folder))
+    assert experiments.backend == "esmini"
+    found = experiments.finish()
+    assert not experiments.needed or found["reproduce"]["status"] == "supported"
 
 
 @pytest.mark.parametrize("folder", sorted((FIXTURES / "carla").iterdir()), ids=lambda f: f.name)

@@ -39,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     ingest.add_argument("--timeout", type=float, default=90)
 
     report = sub.add_parser("eval", help="score the agent and the rules against expected.json labels")
-    report.add_argument("folder", type=Path, nargs="?", default=Path("fixtures/capsules"))
+    report.add_argument("folder", type=Path, nargs="?", default=Path("fixtures/capsules_esmini"))
     report.add_argument("--provider", choices=("mock", "bedrock", "openai"), default=None)
 
     report.add_argument("--model", action="append", help="repeat the option to compare models (openai, bedrock)")

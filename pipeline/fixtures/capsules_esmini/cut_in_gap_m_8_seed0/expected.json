@@ -1,0 +1,4 @@
+{
+  "primary_layer": "shared",
+  "rationale": "Both modes collide. This is not a local-pass / SIL-fail handoff."
+}

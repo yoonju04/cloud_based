@@ -67,18 +67,15 @@ function Slot({ slot, t, playing }: { slot: VideoSlot; t: number; playing: boole
   const hit = e.contact_s != null && t >= e.contact_s;
   return (
     <div className={"sv-slot" + (hit ? " hit" : "")} data-testid={"video-" + e.id}>
-      <div className="sv-head">
+      <div className="sv-head" title={e.how + "\n" + e.object_key}>
         <b>{slot.title}</b>
         <span className={"s-pill " + (e.verdict === "PASS" ? "success" : "danger")}>{e.verdict === "PASS" ? "PASS · 최소 " + e.min_gap_m + " m" : "FAIL · " + e.contact_s + "초 충돌"}</span>
-        <span className={"s-pill " + (e.simulator_kind === "carla" ? "accent" : "neutral")}>실제 {e.simulator_kind === "carla" ? "CARLA" : "esmini"} 영상</span>
-        <span className="s-pill neutral" title={e.object_key}>{e.source === "carla_runner" ? "CARLA 러너 자동 녹화" : "서버 esmini 자동 녹화"}{e.seeded ? " · 초기 데이터" : ""}</span>
       </div>
       <video ref={ref} src={e.url} muted playsInline preload="auto" className="sv-video" aria-label={slot.title + " 녹화 영상"} />
       <div className="sv-meta faint">
         <span className="mono">{e.simulator_label}</span> · <span>{e.level === "sil" ? "SIL 조건" : "이상(로컬) 조건"}</span> · <span className="mono">{e.settings_label}</span>
         {e.brake_request_s != null && <> · 제동 요청 {e.brake_request_s}초</>}
       </div>
-      <div className="sv-how faint">{e.how}</div>
     </div>
   );
 }

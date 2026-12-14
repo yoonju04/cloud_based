@@ -66,7 +66,7 @@ resource "aws_ecs_task_definition" "slicer" {
 # any region, so the foundation-model ARN has a wildcard region.
 variable "bedrock_models" {
   type    = list(string)
-  default = ["anthropic.claude-opus-5-5", "anthropic.claude-sonnet-5-5"]
+  default = ["anthropic.claude-opus-4-6-v1", "anthropic.claude-opus-5-5"] # 4.6 is what the account can call; 5.5 once it opens
 }
 
 variable "inference_profile_prefix" {

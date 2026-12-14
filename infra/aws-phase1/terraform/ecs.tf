@@ -40,6 +40,9 @@ locals {
     valueFrom = "${aws_secretsmanager_secret.db.arn}:${key}::"
   }]
 
+  # Only the API checks the CARLA runner token.
+  runner_secrets = [for s in aws_secretsmanager_secret.runner : { name = "HANDOFF_RUNNER_TOKEN", valueFrom = s.arn }]
+
   logs = {
     for svc in ["api", "worker", "web"] : svc => {
       logDriver = "awslogs"
@@ -73,7 +76,7 @@ resource "aws_ecs_task_definition" "api" {
     command          = ["python", "-m", "handoff.api"]
     portMappings     = [{ containerPort = 8080, protocol = "tcp" }]
     environment      = local.app_environment
-    secrets          = local.app_secrets
+    secrets          = concat(local.app_secrets, local.runner_secrets)
     logConfiguration = local.logs["api"]
   }])
 }
@@ -183,5 +186,5 @@ resource "aws_ecs_service" "app" {
   # The secret's value is written only after RDS exists (it holds the DB
   # address); a task started before that fails with "can't find the specified
   # secret value for staging label: AWSCURRENT".
-  depends_on = [aws_lb_listener_rule.api, aws_iam_role_policy.execution_secrets, aws_secretsmanager_secret_version.db]
+  depends_on = [aws_lb_listener_rule.api, aws_iam_role_policy.execution_secrets, aws_secretsmanager_secret_version.db, aws_secretsmanager_secret_version.runner]
 }

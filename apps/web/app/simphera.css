@@ -297,3 +297,27 @@
 .lp-btns { display: flex; gap: 8px; flex-wrap: wrap; }
 .lp-btns a { text-decoration: none; }
 .a2a-task pre { max-height: 420px; overflow: auto; }
+
+/* CARLA runner panel + 코드 인계 (components/CarlaRunner.tsx, Handover.tsx) */
+.cr { margin-bottom: 18px; }
+.cr-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
+.cr-form { display: flex; gap: 12px; align-items: center; margin: 12px 0 4px; flex-wrap: wrap; }
+.cr-form select { margin-left: 6px; padding: 6px 8px; }
+.cr-job { border: 1px solid var(--s-border, #dfe3ea); border-radius: 8px; margin-top: 10px; background: #fff; }
+.cr-job.running { border-color: var(--s-accent, #2563eb); }
+.cr-job.failed { border-color: var(--s-danger, #c0392b); }
+.cr-job > summary { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 12px; cursor: pointer; }
+.cr-body { padding: 0 12px 12px; }
+.cr-progress { height: 8px; background: #eef1f5; border-radius: 4px; overflow: hidden; }
+.cr-progress > div { height: 100%; background: var(--s-accent, #2563eb); transition: width .5s; }
+.cr-result { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; margin-top: 8px; }
+.cr-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.cr-kpis > div { background: #f6f8fb; border-radius: 6px; padding: 6px 8px; }
+.cr-kpis p { margin: 0; font-size: 11px; color: #667; }
+.cr-kpis b { font-size: 15px; }
+.cr-kpis b.ok { color: var(--s-success, #1e8e3e); }
+.cr-kpis b.bad { color: var(--s-danger, #c0392b); }
+.cr-analysis { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.5; }
+.cr-log { margin-top: 8px; }
+.cr-log pre { max-height: 220px; overflow: auto; font-size: 12px; }
+

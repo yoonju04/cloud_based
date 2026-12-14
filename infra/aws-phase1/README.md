@@ -154,3 +154,13 @@ Terraform 상태 버킷(거의 0원)은 남겨 둬요. 지우고 싶으면 스�
 - 영상 버킷·esmini 렌더링이 들어간 Docker 이미지는 아직 빌드해 보지 않았어요. 같은 렌더링 코드는 Linux 박스(Xvfb + Mesa, GPU 없음)에서만 확인했어요. Fargate 1 vCPU에서 영상 하나에 걸리는 시간도 아직 재 보지 않았어요.
 - HTTPS·로그인이 없어요(HTTP 주소만). 그래서 `allowed_cidrs`를 필수로 두었어요.
 - `/latency`, `/legacy` 화면은 예전 backend(`/api/*`)를 불러서 AWS에서는 열리지 않아요. 데모는 Inbox·Runs·케이스 화면으로 해요.
+
+
+## CARLA 실행기 토큰 (선택)
+
+1단계 코드 인계·새 버전은 CARLA 작업 큐에 들어가고, GPU가 있는 실행기(지금은 사내 PC, 나중에 AWS GPU 서버)가 가져가서 실제 CARLA로 돌려요
+(runner/README.md). 실행기를 AWS의 API에 붙이려면 배포 전에 토큰을 넘기세요. 값은 runner/runner.env.local의 HANDOFF_RUNNER_TOKEN과 같아야 해요.
+
+    $env:TF_VAR_runner_token = (Get-Content runner\runner.env.local | Select-String '^HANDOFF_RUNNER_TOKEN=').ToString().Split('=',2)[1]
+
+설정하면 Secrets Manager 비밀 1개(약 $0.40/월)가 생기고 API 태스크에 HANDOFF_RUNNER_TOKEN으로 들어가요. 비워 두면 아무것도 안 생기고 실행기 엔드포인트는 503을 돌려줘요.

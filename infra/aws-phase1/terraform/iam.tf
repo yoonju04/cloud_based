@@ -23,7 +23,7 @@ resource "aws_iam_role_policy_attachment" "execution_managed" {
 data "aws_iam_policy_document" "execution_secrets" {
   statement {
     actions   = ["secretsmanager:GetSecretValue"]
-    resources = [aws_secretsmanager_secret.db.arn]
+    resources = concat([aws_secretsmanager_secret.db.arn], aws_secretsmanager_secret.runner[*].arn)
   }
 }
 

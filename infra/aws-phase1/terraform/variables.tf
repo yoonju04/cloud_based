@@ -114,3 +114,10 @@ variable "log_retention_days" {
   type    = number
   default = 7
 }
+
+variable "runner_token" {
+  description = "Shared token for the CARLA runner (runner/carla_runner.py) to claim jobs and upload results. Empty = runner endpoints answer 503. Pass with TF_VAR_runner_token; never commit it."
+  type        = string
+  default     = ""
+  sensitive   = true
+}

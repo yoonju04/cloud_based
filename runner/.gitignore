@@ -1,0 +1,4 @@
+runner.env.local
+runner.pid
+logs/
+work/

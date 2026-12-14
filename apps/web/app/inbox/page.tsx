@@ -3,17 +3,18 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Shell } from "../../components/Shell";
+import { HandoverCard } from "../../components/Handover";
 import { call, caseName, formatTime, kpiText, turnLabel, type CapsuleSummary } from "../../lib/handoff";
 
 export default function InboxPage() {
   return (
     <Shell role="dev" crumbs={<>Projects / NewEra-ADS / <b>개발팀 작업함</b></>}>
-      {() => <Inbox />}
+      {(account) => <Inbox by={account.name} />}
     </Shell>
   );
 }
 
-function Inbox() {
+function Inbox({ by }: { by: string }) {
   const router = useRouter();
   const [capsules, setCapsules] = useState<CapsuleSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -40,6 +41,7 @@ function Inbox() {
         <div className="s-kpi"><p>테스트팀 재실행 대기</p><b>{count((c) => c.stage?.turn === "test")}</b></div>
         <div className="s-kpi"><p>통과</p><b>{count((c) => c.stage?.state === "passed")}</b></div>
       </div>
+      <HandoverCard by={by} />
       {error && <p className="s-error">{error}</p>}
       <div className="s-card flush">
         <table className="s-table">

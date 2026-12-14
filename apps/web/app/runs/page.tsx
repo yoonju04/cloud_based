@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Shell } from "../../components/Shell";
+import { CarlaRunnerPanel } from "../../components/CarlaRunner";
 import { SCENARIO_TITLE, call, caseName, formatTime, kpiText, shortSim, turnLabel, type CapsuleSummary, type SimpheraRun } from "../../lib/handoff";
 
 export default function RunsPage() {
@@ -61,6 +62,8 @@ function Runs() {
         <div className="s-kpi"><p>개발팀이 고치는 중</p><b>{dev}</b></div>
         <div className="s-kpi"><p>통과해서 닫을 수 있음</p><b>{passed}</b></div>
       </div>
+
+      <CarlaRunnerPanel />
 
       <div className="s-card flush">
         <div className="head">

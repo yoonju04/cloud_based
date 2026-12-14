@@ -253,8 +253,21 @@ def send_version(services: Services, key: str, tenant: str, *, by: str, why: str
         _put(record, data)
     _say(services, key, tenant, "dev_team", "test_team", "version", f"{version}: {why.strip()}", {"version": version, "by": by, "patch": patch[:4000]})
     _step(services, key, tenant, "VersionSent", f"{by}: {version} · {why.strip()[:80]}")
+    _queue_carla(services, key, tenant, version, by)
     a2a.explain_on_change(services, tenant, key, to_version=version, trigger="version_sent")  # the test agent asks what changed
     return get_capsule(services, key, tenant)  # type: ignore[return-value]
+
+
+def _queue_carla(services: Services, key: str, tenant: str, version: str, by: str) -> None:
+    """Every new version also goes to the CARLA runner (handoff.carla_jobs). A queue problem never blocks the case."""
+    try:
+        from handoff import carla_jobs
+
+        job = carla_jobs.enqueue_version(services, key, tenant, version, by)
+        if job:
+            _say(services, key, tenant, "dev_team", "carla_runner", "carla_job", f"{version} → CARLA 실행기 대기열 ({job['id']})", {"job": job["id"], "code_sha": job["code_sha"]})
+    except Exception as exc:
+        _say(services, key, tenant, "dev_team", "carla_runner", "carla_job", f"{version} CARLA 작업을 등록하지 못했어요: {exc}", None)
 
 
 def upload_code(services: Services, key: str, tenant: str, *, filename: str, content: str, by: str) -> dict:

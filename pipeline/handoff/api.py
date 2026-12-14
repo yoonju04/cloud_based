@@ -71,6 +71,9 @@ class DecisionBody(BaseModel):
 def create_app(services: Services) -> FastAPI:
     app = FastAPI(title="Agentic Failure Handoff", version="0.1.0")
     app.state.services = services
+    from handoff import carla_jobs
+
+    app.include_router(carla_jobs.router(services, simphera_runs))  # CARLA job queue + runner endpoints + 코드 인계
     try:  # the bundled CARLA runner recordings become the initial data of an empty store
         video_index.seed_samples(services, services.settings.tenant)
     except Exception as exc:

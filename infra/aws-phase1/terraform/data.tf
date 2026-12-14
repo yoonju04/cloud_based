@@ -149,3 +149,17 @@ resource "aws_sqs_queue" "events" {
     maxReceiveCount     = 5
   })
 }
+
+# CARLA runner token (handoff.carla_jobs): only created when var.runner_token is set.
+resource "aws_secretsmanager_secret" "runner" {
+  count                   = var.runner_token != "" ? 1 : 0
+  name                    = "${local.name}/carla-runner"
+  description             = "Shared token the CARLA runner (company PC now, AWS GPU server later) uses to claim jobs"
+  recovery_window_in_days = 0
+}
+
+resource "aws_secretsmanager_secret_version" "runner" {
+  count         = var.runner_token != "" ? 1 : 0
+  secret_id     = aws_secretsmanager_secret.runner[0].id
+  secret_string = var.runner_token
+}

@@ -244,7 +244,7 @@ def build_provider(settings: Settings) -> LLMProvider:
     if name == "bedrock":
         if not settings.bedrock_model_id:
             raise RuntimeError("BEDROCK_MODEL_ID is required when HANDOFF_LLM_PROVIDER=bedrock")
-        return BedrockProvider(settings.bedrock_model_id, settings.aws_region)
+        return BedrockProvider(settings.bedrock_model_id, settings.aws_region, max_rpm=float(os.environ.get("BEDROCK_MAX_RPM") or 0) or None)
     if name == "openai":
         if not settings.openai_api_key:
             raise RuntimeError("OPENAI_API_KEY is required when HANDOFF_LLM_PROVIDER=openai")

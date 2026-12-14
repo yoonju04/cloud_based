@@ -212,7 +212,16 @@ A rerun of gpt-5.4 on the 7 fixtures x 3 on 2026-12-13 gave the same 18/21 and 2
 
 On the esmini set (2026-12-14, 7 x 3) gpt-5.4 gave the same 18/21 against the labels and 21/21 against the experiments, with no run lacking an answer; the three misses are again `cut_in_gap_m_14_seed1`. It used 205,121 input and 21,117 output tokens in 344 s.
 
-On 2026-12-14 the first Bedrock model answered: Claude Haiku 4.5 (`us.anthropic.claude-haiku-4-5-20251001-v1:0`) on the esmini set, 7 x 1, gave 7/7 against the labels and 6/7 against the experiments (the miss is `cut_in_gap_m_14_seed1` again, where the experiments say perception and the label says control). It used 153,981 input and 17,748 output tokens in 184 s, about $0.27 at the `us.` price.
+Bedrock and OpenAI on the esmini set, 2026-12-14, prompt `ddfe36e9`, same harness:
+
+| Model | Route | Runs | Same as the experiments | Same as the label | No answer | Replies sent back | Tokens in / out | Cost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| gpt-5.4 | OpenAI API | 7 x 3 | 21/21 | 18/21 | 0 | 2 | 205,121 / 21,117 | OpenAI bill |
+| Claude Opus 4.6 | Bedrock `global.` | 7 x 3 | 21/21 | 18/21 | 0 | 14 | 402,516 / 53,566 | about $3.35 |
+| Claude Sonnet 4.6 | Bedrock `global.` | 7 x 3 | 20/21 | 17/21 | 1 | 37 | 574,951 / 79,427 | about $2.90 |
+| Claude Haiku 4.5 | Bedrock `us.` | 7 x 1 | 6/7 | 7/7 | 0 | 12 | 153,981 / 17,748 | about $0.27 |
+
+The misses against the label are all `cut_in_gap_m_14_seed1`, where the experiments say perception and the label says control; Haiku 4.5 got it "right" by following the rules instead of the experiments. Sonnet 4.6's run without an answer wrote a number that is in no tool result (`0.225`) five times and was sent back each time. Costs are at the `global.` list prices for Claude Opus 4.6 ($5 / $25 per million tokens) and Claude Sonnet 4.6 ($3 / $15). The account's quota for Claude Opus 4.6 is 5 requests a minute, and a capsule takes about 10, so the Opus run was spaced with `BEDROCK_MAX_RPM=5` and took 1,303 s; a first run of Opus 4.6 alongside Sonnet 4.6 was throttled and is not in the table.
 
 The prompt was written while looking at the 7 fixtures. The 18 captures (not in this repository) were not used for that, but they are the same two scenarios with other distances and seeds. They are scored against our own experiments, so the last column shows how well a model reads the experiments, not whether these are right. The models' answers do not change the stored conclusion.
 
@@ -237,6 +246,7 @@ Notes on Bedrock, checked 2026-12-12 in `us-east-2`:
 - Each model needs its Marketplace agreement accepted once per account (`aws bedrock create-foundation-model-agreement`). Claude models older than Opus 4.7 also need the Anthropic use case form (`aws bedrock put-use-case-for-model-access`).
 - The request sends no `temperature` (current Claude models refuse a non-default one) and `maxTokens` 16000, because their thinking counts against the cap.
 - A Bedrock error is stored with its code and message, for example `model call failed: Bedrock AccessDeniedException: ...`. Errors that cannot succeed on a second try (access, validation, unknown model) are not retried; throttling and timeouts are tried three times.
+- Bedrock quotas count requests and tokens per minute. On `ThrottlingException` the harness waits 15 s, then 30 s, instead of 1 s and 2 s. `BEDROCK_MAX_RPM` spaces the calls to the account's requests-per-minute quota (`aws service-quotas list-service-quotas --service-code bedrock`); new accounts start low, for example 5 for Claude Opus 4.6.
 - The eval prints input and output tokens separately, so the cost per capsule can be computed from the price list.
 
 The system prompts in `harness.py` tell a real model to return the same envelopes and to cite only `evidence_id`s from tool results. The eval report is how you see whether that model matches the labels. The mock matching the rules is expected: it is the script, not a measured lift.

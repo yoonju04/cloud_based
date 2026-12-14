@@ -234,7 +234,7 @@ class _Loop:
             raise Rejected(f"these numbers are not in the tool results: {', '.join(made_up)}")
 
     def _complete(self, messages: list[dict], tools: list[dict]) -> LLMResult:
-        error = ""
+        error, pause = "", 0.0
         for attempt in range(3):
             left = self.limits.timeout_s - (self.now() - self.started)
             if left <= 0:
@@ -249,7 +249,7 @@ class _Loop:
                 self.output_tokens += result.output_tokens
                 return result
             except ProviderError as exc:
-                error = str(exc)
+                error, pause = str(exc), exc.wait_s * (attempt + 1)
                 if not exc.retryable:
                     break
             except urllib.error.HTTPError as exc:
@@ -259,7 +259,8 @@ class _Loop:
             except Exception as exc:  # each provider has its own errors, and none may lose the case
                 error = type(exc).__name__
             if attempt < 2:
-                self.wait(2 ** attempt)
+                left = self.limits.timeout_s - (self.now() - self.started)
+                self.wait(max(0.0, min(max(2 ** attempt, pause), left - 1)))
         raise AgentLimitError(f"model call failed: {error}")
 
     def _execute(self, actor: str, call) -> dict:

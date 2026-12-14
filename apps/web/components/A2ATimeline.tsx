@@ -37,17 +37,19 @@ function isMessage(a: AuditEntry) {
 
 /** Who sent what to whom: A2A envelopes between the agents, team handoffs, tool calls, and orchestrator steps. */
 export function A2ATimeline({ audit }: { audit: AuditEntry[] }) {
-  const [filter, setFilter] = useState<Filter>("messages");
+  const pick: Filter = audit.some(isMessage) ? "messages" : "tools";
+  const [chosen, setFilter] = useState<Filter | null>(null);
+  const filter = chosen ?? pick;
   const rows = audit.filter((a) => filter === "all" || (filter === "messages" ? isMessage(a) : a.actor === "sender" || a.actor === "receiver"));
   const count = (f: Filter) => audit.filter((a) => f === "all" || (f === "messages" ? isMessage(a) : a.actor === "sender" || a.actor === "receiver")).length;
   return (
     <div className="a2">
       <div className="a2-filters">
-        {([["messages", "에이전트·팀 메시지"], ["tools", "에이전트 도구 호출"], ["all", "전체 (시스템 단계 포함)"]] as [Filter, string][]).map(([f, label]) => (
+        {([["messages", "메시지"], ["tools", "도구 호출"], ["all", "전체"]] as [Filter, string][]).map(([f, label]) => (
           <button key={f} className={"s-btn small" + (filter === f ? " primary" : "")} onClick={() => setFilter(f)}>{label} {count(f)}</button>
         ))}
       </div>
-      {rows.length === 0 && <p className="muted">아직 주고받은 메시지가 없어요.</p>}
+      {rows.length === 0 && <p className="muted">메시지 없음</p>}
       <ol className="a2-list">
         {rows.map((a) => {
           const who = WHO[a.actor] ?? { name: a.actor, team: "", tone: "sys" };

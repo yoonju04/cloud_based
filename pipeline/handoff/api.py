@@ -14,8 +14,9 @@ from pydantic import BaseModel, Field
 from handoff.convert import capsule_from_sil_run
 from handoff.evidence import csv_to_ticks
 from handoff.models import Capsule, Manifest, PairedResult
-from handoff.resources import Services, Settings, build_services
+from handoff.resources import Services, Settings, build_services, object_key
 from handoff.report import markdown
+from handoff.chat import answer as case_chat
 from handoff.workflow import (MissingCapsule, NotWaiting, RejectedCapsule, add_carla_rerun, add_result, code, code_bundle, decide, get_capsule,
                               list_audit, list_capsules, list_events, replay, rerun, send_version, submit, upload_code, videos)
 from handoff import videos as video_index
@@ -43,6 +44,27 @@ class VersionBody(BaseModel):
     why: str = Field(max_length=500)
     files: dict[str, str]
     source: str | None = Field(default=None, max_length=200)
+
+
+# The files a capsule is made of, as the object store keeps them (parquet only when pyarrow was there).
+CAPSULE_FILES = {
+    "manifest.json": "application/json",
+    "result.json": "application/json",
+    "telemetry/local.csv": "text/csv",
+    "telemetry/sil.csv": "text/csv",
+    "telemetry/local.parquet": "application/vnd.apache.parquet",
+    "telemetry/sil.parquet": "application/vnd.apache.parquet",
+}
+
+
+class ChatMessage(BaseModel):
+    role: str = Field(pattern="^(user|assistant)$")
+    content: str = Field(max_length=4000)
+
+
+class ChatBody(BaseModel):
+    role: str = Field(pattern="^(dev|test)$")
+    messages: list[ChatMessage] = Field(default_factory=list, max_length=40)
 
 
 class UploadBody(BaseModel):
@@ -191,6 +213,46 @@ def create_app(services: Services) -> FastAPI:
     def upload(capsule_key: str, body: UploadBody, x_tenant: str | None = Header(default=None)) -> dict:
         """개발팀 수정: a .py or .ipynb, mapped onto the package, run and explained against that code."""
         return _step(lambda tenant: upload_code(services, capsule_key, tenant, filename=body.filename, content=body.content, by=body.by), x_tenant)
+
+    def _capsule_row(capsule_key: str, x_tenant: str | None) -> dict:
+        found = get_capsule(services, capsule_key, x_tenant or services.settings.tenant)
+        if found is None:
+            raise HTTPException(status_code=404, detail="capsule not found")
+        return found
+
+    @app.get("/v1/capsules/{capsule_key}/capsule")
+    def capsule_contents(capsule_key: str, x_tenant: str | None = Header(default=None)) -> dict:
+        """The capsule as it was handed over: its manifest and the files it is made of."""
+        found = _capsule_row(capsule_key, x_tenant)
+        tenant = found["tenant_id"]
+        files = []
+        for name, content_type in CAPSULE_FILES.items():
+            key = object_key(tenant, capsule_key, name)
+            if services.objects.exists(key):
+                files.append({"name": name, "content_type": content_type, "size": len(services.objects.get_bytes(key))})
+        manifest = json.loads(services.objects.get_bytes(object_key(tenant, capsule_key, "manifest.json")))
+        return {"capsule_key": capsule_key, "manifest": manifest, "files": files}
+
+    @app.get("/v1/capsules/{capsule_key}/capsule/{name:path}")
+    def capsule_file(capsule_key: str, name: str, x_tenant: str | None = Header(default=None)) -> Response:
+        if name not in CAPSULE_FILES:
+            raise HTTPException(status_code=404, detail="not a capsule file")
+        found = _capsule_row(capsule_key, x_tenant)
+        key = object_key(found["tenant_id"], capsule_key, name)
+        if not services.objects.exists(key):
+            raise HTTPException(status_code=404, detail="file not stored")
+        filename = capsule_key + "_" + name.replace("/", "_")
+        return Response(services.objects.get_bytes(key), media_type=CAPSULE_FILES[name],
+                        headers={"Content-Disposition": f"attachment; filename=\"{filename}\""})
+
+    @app.post("/v1/capsules/{capsule_key}/chat")
+    def chat(capsule_key: str, body: ChatBody, x_tenant: str | None = Header(default=None)) -> dict:
+        """The case agent: a question about this case, answered from its record (a real model when one is set)."""
+        tenant = x_tenant or services.settings.tenant
+        found = get_capsule(services, capsule_key, tenant)
+        if found is None:
+            raise HTTPException(status_code=404, detail="capsule not found")
+        return case_chat(services, found, [m.model_dump() for m in body.messages], body.role)
 
     @app.get("/v1/capsules/{capsule_key}/videos")
     def case_videos(capsule_key: str, x_tenant: str | None = Header(default=None)) -> dict:

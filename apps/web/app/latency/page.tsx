@@ -51,7 +51,7 @@ export default function LatencyPage() {
                     {data.reports.map((r) => {
                       const row = r.metrics[i];
                       return (
-                        <td key={r.file} className="num" style={row.within_budget === false ? { color: "#ff9a9d" } : undefined}>
+                        <td key={r.file} className="num" style={row.within_budget === false ? { color: "var(--red)" } : undefined}>
                           {fmt(row.p50)} / {fmt(row.p99)} / {fmt(row.max)}
                         </td>
                       );

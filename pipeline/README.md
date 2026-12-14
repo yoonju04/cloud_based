@@ -286,3 +286,24 @@ On Postgres, `init_db` enables and forces RLS on `capsules`, `diagnoses`, `hypot
 - Dashboard.
 - Commit audit rows for a failed attempt that rolls back the diagnosis transaction. Tool-call rows are committed on their own; orchestrator steps inside a failed transaction are not.
 - On the account used since 2026-12-12 only Claude Haiku 4.5 answers (since 2026-12-14). Claude Fable 5.2, Opus 5.5, Sonnet 5.5, and Haiku 5.5 have their agreements and the use case form in place but answer `not available for this account`, and Claude Sonnet 4.6 is throttled. A support case is open. Until it is answered the comparison of Claude models cannot be run.
+
+
+## workflow-v2: the dev ↔ test code loop
+
+The case page walks six stages, each with its owner team, "내 차례", and a 누가/무엇을/왜/다음은 header:
+
+1. **코드 인계** (개발팀) — the code package: version, commit, SUT files and hashes, scenario/parameter/seed, simulators.
+2. **클라우드 SIL 실행** (테스트팀) — SIL record vs local run, KPI verdict, condition diff, shared-timeline replay.
+3. **AI 분석** (자동, `handoff/codeflow.py`) — first divergence, cause class, the experiments' raw numbers, suspect file + lines,
+   and a change that was already run in simulation before it is suggested. Rules over numbers (mock); with Bedrock/OpenAI the
+   model only rewrites the explanation from the same facts.
+4. **개발팀 수정** (개발팀) — replay + in-browser editor on the suspect file + "새 버전 보내기" (stored as a patch on the case).
+5. **재실행** (테스트팀) — one button: the server reruns the new version on the same scenario/seed (`handoff/sandbox.py`
+   serves the edited source through an import hook in a child process; no repository file is changed). Optional CARLA rerun
+   on the test PC: download `<scenario>_<v>_code.json`, run `python -m handoff.rerun_local <bundle> --backend carla --level sil
+   -o <scenario>_sil_carla_<v>.json`, upload it.
+6. **결론** — PASS closes the case; FAIL goes back to 3 with the version history.
+
+API: `POST /v1/capsules/{key}/versions`, `POST /v1/capsules/{key}/reruns`, `POST /v1/capsules/{key}/reruns/carla`,
+`GET /v1/capsules/{key}/replay`, `GET /v1/capsules/{key}/code`, `GET /v1/capsules/{key}/bundle`. The flow lives in the
+`case_flows` table (created by `init_db`, row-level security like the other tables).

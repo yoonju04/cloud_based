@@ -44,6 +44,20 @@ if ! port_open 8000; then
   done
 fi
 
+if ! port_open 8088; then
+  # The failure-handoff API + worker (workflow-v2 screens). Mock LLM and the Python world unless told otherwise.
+  echo "Handoff API on http://127.0.0.1:8088"
+  (
+    cd pipeline
+    HANDOFF_SIM_BACKEND="${HANDOFF_SIM_BACKEND:-python}" python3 -m handoff.cli serve --port 8088 --provider "${LLM_PROVIDER:-mock}"
+  ) > var/handoff.log 2>&1 &
+  echo $! > var/handoff.pid
+  for _ in $(seq 1 50); do
+    port_open 8088 && break
+    sleep 0.2
+  done
+fi
+
 if [[ "${START_WEB:-1}" == "1" ]] && ! port_open 3000; then
   echo "UI on http://127.0.0.1:3000"
   (
@@ -58,6 +72,7 @@ fi
 
 echo "UI  http://127.0.0.1:3000"
 echo "API http://127.0.0.1:8000/health"
+echo "Handoff API http://127.0.0.1:8088/health (workflow-v2: test team /runs, dev team /inbox)"
 echo "Stop with: kill \$(cat var/*.pid)"
 if [[ "${DEMO_FOREGROUND:-0}" == "1" ]]; then
   wait

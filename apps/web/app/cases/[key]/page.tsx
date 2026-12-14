@@ -1,87 +1,106 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { Shell } from "../../../components/Shell";
+import { Replay, type Mark } from "../../../components/Replay";
+import { CodePane, withConstant } from "../../../components/CodePane";
+import { A2ATimeline } from "../../../components/A2ATimeline";
+import { SimVideos, type VideoSlot } from "../../../components/SimVideos";
+import { AgentChat } from "../../../components/AgentChat";
 import { HOME, type Account } from "../../../lib/account";
+import { downloadText, downloadZip } from "../../../lib/download";
 import {
-  EXPERIMENT_STATUS, LAYER, call, caseName, formatTime, stage,
-  type AuditEntry, type CapsuleView, type RunResult,
+  call, caseName, formatTime, kpiText, shortSim, turnLabel,
+  type Analysis, type AuditEntry, type CapsuleView, type CarlaCheck, type CaseVideos, type Flow, type Kpi, type ReplayRun, type Suggestion,
+  type UploadResult, type VersionVideos,
 } from "../../../lib/handoff";
 
-type StepState = "done" | "now" | "todo" | "skip";
-type Step = { label: string; owner: string; state: StepState; when: string | null; note: string; mine: boolean };
+type StepState = "done" | "now" | "todo";
+type Owner = "dev" | "test" | "ai" | "result";
+type Step = { label: string; owner: Owner; state: StepState; note: string };
+type Tab = "overview" | "code" | "replay" | "rerun" | "verify" | "changes" | "capsule" | "activity";
 
-const LOG = -1; // the audit log, chosen from under the timeline
+const OWNER_NAME: Record<Owner, string> = { dev: "개발팀", test: "테스트팀", ai: "AI", result: "결과" };
+// The dev team fixes code; the test team checks what changed and whether it now passes.
+const TABS: Record<"dev" | "test", [Tab, string][]> = {
+  dev: [["overview", "개요"], ["code", "코드"], ["replay", "리플레이"], ["rerun", "재실행"], ["capsule", "캡슐"], ["activity", "활동"]],
+  test: [["verify", "검증"], ["changes", "변경 내용"], ["replay", "리플레이"], ["capsule", "캡슐"], ["activity", "활동"]],
+};
 
-/** The six stages of a case, read from the capsule and the orchestrator's audit steps. */
-function buildSteps(view: CapsuleView, audit: AuditEntry[], account: Account): Step[] {
-  const at = (step: string) => audit.filter((a) => a.actor === "orchestrator" && a.tool_name === step).at(-1)?.created_at ?? null;
-  const diagnosed = view.status === "diagnosed";
-  const failed = view.status === "failed";
-  const sim = view.experiments.sil_simulator_local;
-  const asked = !!sim?.decided_by || sim?.status === "waiting_for_approval";
-  const conclusion = view.diagnoses.experiments;
-  const runs = conclusion?.meta?.simulations;
-  const verdict = sim ? EXPERIMENT_STATUS[sim.status]?.label ?? sim.status : "";
-
-  const approval: Step = !diagnosed
-    ? { label: "재실행 승인", owner: "개발팀", state: "todo", when: null, note: "필요하면 개발팀이 정해요", mine: false }
-    : !asked
-      ? { label: "재실행 승인", owner: "개발팀", state: "skip", when: null, note: "필요 없음 · 같은 시뮬레이터에서 이미 실행됨", mine: false }
-      : sim!.status === "waiting_for_approval"
-        ? { label: "재실행 승인", owner: "개발팀", state: "now", when: null, note: "개발팀이 정하는 중", mine: account.role === "dev" }
-        : { label: "재실행 승인", owner: "개발팀", state: "done", when: at("Approval"), note: `${sim!.decided_by} · ${sim!.status === "declined" ? "안 함" : "승인"}`, mine: false };
-
-  const rerun: Step = !diagnosed || sim?.status === "waiting_for_approval"
-    ? { label: "SIL 재실행", owner: "테스트팀", state: "todo", when: null, note: "승인되면 테스트팀이 돌려요", mine: false }
-    : !asked || sim!.status === "declined"
-      ? { label: "SIL 재실행", owner: "테스트팀", state: "skip", when: null, note: "하지 않음", mine: false }
-      : sim!.status === "waiting_for_result"
-        ? { label: "SIL 재실행", owner: "테스트팀", state: "now", when: null, note: "테스트팀이 실행 중", mine: account.role === "test" }
-        : { label: "SIL 재실행", owner: "테스트팀", state: "done", when: at("SilSimulatorResult"), note: `결과 올라옴 · ${verdict}`, mine: false };
-
-  const open = approval.state === "now" || rerun.state === "now";
+function buildSteps(view: CapsuleView): Step[] {
+  const s = view.stage;
+  const flow = view.flow;
+  const v = flow?.current ?? "v1";
+  const passed = s.state === "passed";
+  const at = (i: number): StepState => (passed || i < s.index ? "done" : i === s.index ? "now" : "todo");
+  const sil = view.result.sil;
+  const last = flow?.reruns.filter((r) => r.id !== "v1-server").at(-1);
   return [
-    { label: "수집", owner: "SIMPHERA", state: "done", when: at("CheckIdempotency"), note: `SIL ${view.result.sil.verdict ?? "-"} · ${view.result.sil.simulator.split(" ")[0]}`, mine: false },
-    diagnosed
-      ? { label: "조사 에이전트", owner: "테스트팀 에이전트", state: "done", when: at("RunExperiments"), note: runs != null ? `${runs}번 시뮬레이션` : "실험 끝", mine: false }
-      : { label: "조사 에이전트", owner: "테스트팀 에이전트", state: "now", when: null, note: failed ? "조사 실패" : "증거 모으고 실험하는 중", mine: false },
-    diagnosed
-      ? { label: "개발팀 인계", owner: "개발팀", state: "done", when: at("PersistHypotheses"), note: "개발팀에 알림", mine: false }
-      : { label: "개발팀 인계", owner: "개발팀", state: "todo", when: null, note: "조사가 끝나면 넘어가요", mine: false },
-    approval,
-    rerun,
-    diagnosed && !open
-      ? { label: "결론", owner: "실험 결과", state: "done", when: null, note: LAYER[conclusion?.primary_layer ?? ""] ?? "-", mine: false }
-      : { label: "결론", owner: "실험 결과", state: "todo", when: null, note: "실험 결과로만 정해져요", mine: false },
+    { label: "코드 인계", owner: "dev", state: "done", note: (flow?.package.version ?? "v1") + " · " + (flow?.package.commit ?? "") },
+    { label: "클라우드 SIL", owner: "test", state: "done", note: shortSim(sil.simulator) + " · " + (sil.verdict === "FAIL" ? "FAIL " + sil.contact_s + "초" : sil.verdict) },
+    { label: "AI 분석", owner: "ai", state: at(2), note: s.index === 2 && !passed ? (s.state === "failed" ? "실패" : "분석 중") : flow ? flow.analyses.length + "회" : "" },
+    { label: "수정", owner: "dev", state: at(3), note: s.index === 3 && !passed ? v + " 수정 중" : flow && flow.versions.length > 1 ? "v" + flow.versions.length + "까지" : "" },
+    { label: "재실행", owner: "test", state: at(4), note: s.index === 4 && !passed ? v + " 대기" : last ? last.version + " " + last.verdict : "" },
+    { label: "결론", owner: "result", state: passed ? "done" : "todo", note: passed ? v + " PASS" : "" },
   ];
 }
 
 export default function CasePage() {
   const { key } = useParams<{ key: string }>();
   return (
-    <Shell crumbs={<CaseCrumbs />}>
+    <Shell wide crumbs={<>Projects / NewEra-ADS / <b>Case</b></>}>
       {(account) => <Case id={key} account={account} />}
     </Shell>
   );
 }
 
-function CaseCrumbs() {
-  return <>Projects / NewEra-ADS / <b>Case</b></>;
+/** The agent panel stays open or closed across cases. */
+function useAgentOpen(): [boolean, (open: boolean) => void] {
+  const [open, setState] = useState(false);
+  useEffect(() => { setState(window.localStorage.getItem("case.agent") === "1" && window.innerWidth > 1100); }, []);
+  useEffect(() => {
+    document.body.classList.toggle("agent-open", open);
+    return () => document.body.classList.remove("agent-open");
+  }, [open]);
+  const set = (value: boolean) => { setState(value); window.localStorage.setItem("case.agent", value ? "1" : "0"); };
+  return [open, set];
 }
 
 function Case({ id, account }: { id: string; account: Account }) {
   const [view, setView] = useState<CapsuleView | null>(null);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
+  const [runs, setRuns] = useState<ReplayRun[]>([]);
+  const [vids, setVids] = useState<CaseVideos | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [picked, setPicked] = useState<number | null>(null); // null follows the current step
+  const [tab, setTab] = useState<Tab | null>(null);
+  const [agent, setAgent] = useAgentOpen();
+  const [applyAsk, setApplyAsk] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    call<CapsuleView>(`/v1/capsules/${id}`).then(setView).catch((e: Error) => setError(e.message));
-    call<{ entries: AuditEntry[] }>(`/v1/capsules/${id}/audit`).then((d) => setAudit(d.entries)).catch(() => undefined);
+    call<CapsuleView>("/v1/capsules/" + id).then(setView).catch((e: Error) => setError(e.message));
+    call<{ entries: AuditEntry[] }>("/v1/capsules/" + id + "/audit").then((d) => setAudit(d.entries)).catch(() => undefined);
   }, [id]);
+  const reruns = view?.flow?.reruns.length ?? -1;
+  useEffect(() => {
+    if (reruns < 0) return;
+    call<{ runs: ReplayRun[] }>("/v1/capsules/" + id + "/replay").then((d) => setRuns(d.runs)).catch(() => undefined);
+  }, [id, reruns]);
+
+  const nVersions = view?.flow?.versions.length ?? 0;
+  const nAudit = audit.length;
+  useEffect(() => {
+    call<CaseVideos>("/v1/capsules/" + id + "/videos").then(setVids).catch(() => undefined);
+  }, [id, nVersions, reruns, nAudit]);  // new versions, reruns and "video saved" messages bring new videos
+  const filming = (vids?.renderer.rendering.length ?? 0) > 0;
+  useEffect(() => {
+    if (!filming) return;
+    const timer = window.setInterval(() => call<CaseVideos>("/v1/capsules/" + id + "/videos").then(setVids).catch(() => undefined), 4000);
+    return () => window.clearInterval(timer);
+  }, [id, filming]);
 
   useEffect(() => {
     load();
@@ -92,301 +111,867 @@ function Case({ id, account }: { id: string; account: Account }) {
   if (error && !view) return <p className="s-error">{error}</p>;
   if (!view) return <p className="muted">불러오는 중…</p>;
 
-  const s = stage(view);
-  const steps = buildSteps(view, audit, account);
-  const current = Math.max(0, steps.findIndex((x) => x.state === "now"));
-  const now = steps.some((x) => x.state === "now") ? current : steps.length - 1;
-  const shown = picked ?? now;
-  const done = () => { setPicked(null); load(); };
+  const flow = view.flow;
+  const passed = view.stage.state === "passed";
+  const devNow = !passed && view.stage.index === 3 && account.role === "dev";
+  const testNow = !passed && view.stage.index === 4 && account.role === "test";
+  const tabs = TABS[account.role];
+  const fallback: Tab = account.role === "test" ? "verify" : devNow ? "code" : "overview";
+  const shown: Tab = tab && tabs.some(([t]) => t === tab) ? tab : fallback;
+  const turn = turnLabel(view.stage.turn, account.role);
+  const steps = buildSteps(view);
+  const done = () => load();
+
+  async function rerun() {
+    setBusy(true); setActionError(null);
+    try {
+      await call("/v1/capsules/" + view!.capsule_key + "/reruns", { method: "POST", body: JSON.stringify({ by: account.name }) });
+      setTab(account.role === "test" ? "verify" : "rerun");
+      load();
+    } catch (e) { setActionError(e instanceof Error ? e.message : "재실행하지 못했어요"); } finally { setBusy(false); }
+  }
 
   return (
-    <>
-      <p style={{ margin: "0 0 6px" }}><Link className="faint" href={HOME[account.role]}>← 목록으로</Link></p>
-      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 4 }}>
-        <h1>{view.title}</h1>
-        <span className={`s-pill ${s.tone}`}>{s.label}</span>
-        <span className="s-spacer" />
-        <button className={`s-btn small${shown === LOG ? " primary" : ""}`} onClick={() => setPicked(shown === LOG ? null : LOG)}>전체 기록</button>
-      </div>
-      <p className="faint mono" style={{ margin: "0 0 18px" }}>{caseName(view)} · {view.capsule_key}</p>
+    <div className="cs">
+      <div className="cs-main">
+        <p style={{ margin: "0 0 6px" }}><Link className="faint" href={HOME[account.role]}>← 작업함</Link></p>
+        <div className="s-titlerow">
+          <h1>{view.title}</h1>
+          <span className={"s-pill " + view.stage.tone}>{view.stage.label}</span>
+          {turn && <span className={"s-pill " + (turn === "내 차례" ? "accent mine-big" : "neutral")}>{turn}</span>}
+          <span className="s-spacer" />
+          {devNow && shown !== "code" && <button className="s-btn primary small" onClick={() => setTab("code")}>코드 수정</button>}
+          {testNow && <button className="s-btn primary small" data-testid="rerun-top" disabled={busy} onClick={rerun}>{busy ? "돌리는 중…" : flow?.current + " 재실행"}</button>}
+          <button className={"s-btn small" + (agent ? " on" : "")} onClick={() => setAgent(!agent)}>✦ 에이전트에게 묻기</button>
+        </div>
+        <p className="faint mono cs-meta">
+          {caseName(view)}{flow ? " · " + flow.current : ""}
+          <button className="cs-copy" title={"케이스 ID 복사: " + view.capsule_key} onClick={() => navigator.clipboard?.writeText(view.capsule_key)}>ID 복사</button>
+        </p>
+        {actionError && <p className="s-error">{actionError}</p>}
 
-      <div className="s-case">
-        <ol className="s-hs" aria-label="진행 단계">
+        <ol className="s-hs static" aria-label="진행 단계">
           {steps.map((step, i) => (
             <li key={step.label} className={step.state}>
-              <button
-                className={`s-hs-step ${step.state}${shown === i ? " sel" : ""}`}
-                aria-current={step.state === "now" ? "step" : undefined}
-                onClick={() => setPicked(i)}
-              >
+              <div className={"s-hs-step " + step.state} aria-current={step.state === "now" ? "step" : undefined}>
                 <span className="dot" aria-hidden />
                 <span className="nm">{step.label}</span>
-                <span className="sub">{step.state === "now" ? "지금" : step.when ? formatTime(step.when) : step.state === "skip" ? "건너뜀" : step.owner}</span>
-                {step.mine && <span className="s-pill accent mine">내 차례</span>}
-              </button>
+                <span className="sub">{step.state === "now" ? <span className={"owner " + step.owner}>{OWNER_NAME[step.owner]}</span> : step.note || " "}</span>
+                {step.state === "now" && step.note && <span className="sub">{step.note}</span>}
+              </div>
+              <span className="sr-only">{i + 1}단계</span>
             </li>
           ))}
         </ol>
 
-        <section className="s-card s-detail">
-          <Detail index={shown} step={steps[shown]} view={view} audit={audit} account={account} onDone={done} />
-        </section>
-      </div>
-    </>
-  );
-}
+        <div className="ct-tabs" role="tablist">
+          {tabs.map(([t, label]) => (
+            <button key={t} role="tab" aria-selected={shown === t} className={"ct-tab" + (shown === t ? " on" : "")} onClick={() => setTab(t)}>
+              {label}
+              {t === "code" && devNow && <span className="ct-dot" aria-label="내 차례" />}
+              {t === "verify" && testNow && <span className="ct-dot" aria-label="내 차례" />}
+            </button>
+          ))}
+        </div>
 
-function Head({ step, children }: { step?: Step; children?: ReactNode }) {
-  return (
-    <div className="s-detail-head">
-      <div>
-        <h2>{step ? step.label : "전체 기록"}</h2>
-        <p className="faint" style={{ margin: 0 }}>{step ? `${step.owner}${step.when ? ` · ${formatTime(step.when)}` : ""} · ${step.note}` : "감사 로그 · Step Functions 상태 이름"}</p>
+        {shown === "overview" && <Overview view={view} vids={vids} />}
+        {account.role === "dev" && (
+          <div hidden={shown !== "code"}>
+            <CodeTab view={view} account={account} onDone={done} now={!passed && view.stage.index === 3} applyAsk={applyAsk} onApplied={() => setApplyAsk(0)} />
+          </div>
+        )}
+        {shown === "replay" && <ReplayTab view={view} runs={runs} vids={vids} />}
+        {shown === "activity" && <section className="s-card"><A2ATimeline audit={audit} /></section>}
+        {shown === "capsule" && <CapsuleTab view={view} />}
+        {shown === "changes" && <ChangesTab view={view} />}
+        {shown === "verify" && <VerifyTab view={view} runs={runs} vids={vids} account={account} onRerun={rerun} busy={busy} onDone={done} />}
+        {shown === "rerun" && <RerunTab view={view} runs={runs} vids={vids} account={account} onRerun={rerun} busy={busy} onDone={done} now={!passed && view.stage.index === 4} />}
       </div>
-      {children}
+
+      <AgentChat caseKey={view.capsule_key} role={account.role} open={agent} onOpen={() => setAgent(true)} onClose={() => setAgent(false)}
+        turnKey={view.stage.state + ":" + (flow?.current ?? "")}
+        onAction={(act) => {
+          if (act === "apply") { setTab("code"); setApplyAsk((n) => n + 1); }
+          else if (act === "rerun") rerun();
+          else if (act === "code") setTab(account.role === "dev" ? "code" : "changes");
+          else if (act === "replay") setTab("replay");
+        }} />
     </div>
   );
 }
 
-function Detail({ index, step, view, audit, account, onDone }: {
-  index: number; step?: Step; view: CapsuleView; audit: AuditEntry[]; account: Account; onDone: () => void;
-}) {
-  const conclusion = view.diagnoses.experiments;
-  const sim = view.experiments.sil_simulator_local;
+function causeName(kind: string) {
+  return kind === "code_robustness" ? "코드 견고성" : kind === "code_logic" ? "코드 로직" : kind;
+}
 
-  if (index === LOG) {
-    return (
-      <>
-        <Head />
-        <table className="s-table">
-          <tbody>
-            {audit.filter((a) => a.actor === "orchestrator").map((a) => (
-              <tr key={a.id}>
-                <td className="faint" style={{ width: 110 }}>{formatTime(a.created_at)}</td>
-                <td className="mono" style={{ width: 170 }}>{a.tool_name}</td>
-                <td className="muted">{a.reason}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </>
-    );
-  }
-  if (!step) return null;
-  const tag = step.state === "skip" ? <span className="s-pill neutral">건너뜀</span> : step.state === "now" ? <span className="s-pill accent">진행 중</span> : null;
+/* ───────────────────────── overview ───────────────────────── */
 
-  if (index === 0) {
-    return (
-      <>
-        <Head step={step}>{tag}</Head>
-        <p className="muted" style={{ marginTop: 0 }}>SIMPHERA에서 끝난 SIL 런이 로컬 런과 결과가 달라서 캡슐로 묶여 들어왔어요.</p>
-        <table className="s-table boxed">
-          <thead><tr><th>실행</th><th>결과</th><th>제동 요청</th></tr></thead>
-          <tbody>
-            <ResultRow label="로컬" run={view.result.local} />
-            <ResultRow label="SIL" run={view.result.sil} />
-          </tbody>
-        </table>
-      </>
-    );
-  }
+/** Where the case has come to: passed, passed only off CARLA, or still being analysed. */
+function StatusBanner({ view, vids }: { view: CapsuleView; vids: CaseVideos | null }) {
+  const flow = view.flow;
+  const s = view.stage;
+  const passed = s.state === "passed";
+  const ok = flow?.reruns.filter((x) => x.verdict === "PASS").at(-1);
+  // A real CARLA run of the same code outranks the server's PASS: then the case is not fixed yet.
+  const carla = flow ? vids?.versions[flow.current]?.sil_carla : undefined;
+  if (passed && ok?.source !== "carla_pc" && carla?.verdict === "FAIL") return <div className="s-callout" data-testid="carla-doubt"><b>미해결 · {flow?.current}</b> 서버 재실행 PASS, CARLA {carla.contact_s}초 충돌</div>;
+  if (passed) return <div className="s-callout success"><b>{flow?.current} PASS</b> · 같은 장면·seed{ok?.source === "carla_pc" ? " · CARLA 확인" : ""}</div>;
+  if (s.index === 2) return <div className="s-callout accent">{s.state === "failed" ? "AI 분석 실패 — 활동 탭에서 마지막 단계 확인" : "AI 분석 중"}</div>;
+  return null;
+}
 
-  if (index === 1) {
-    if (view.status !== "diagnosed") {
-      return (
-        <>
-          <Head step={step}>{tag}</Head>
-          <div className={`s-callout ${view.status === "failed" ? "" : "accent"}`}>
-            {view.status === "failed" ? "조사 에이전트가 실패했어요. 기록에서 마지막 단계를 확인해 주세요." : "조사 에이전트가 증거를 모으고 실험하는 중이에요. 끝나면 개발팀에 알림이 가요."}
-          </div>
-        </>
-      );
-    }
-    return (
-      <>
-        <Head step={step}><span className="faint">{String(conclusion?.meta?.simulations ?? "-")}번 시뮬레이션 · {String(conclusion?.meta?.simulator ?? "")}</span></Head>
-        {view.investigation && (
-          <>
-            <h3 className="s-sub">실험 전에 세운 추측</h3>
-            <p className="faint" style={{ margin: "-4px 0 4px" }}>추측이라 결론에는 쓰지 않아요.</p>
-            {view.investigation.suspicions.map((item, i) => {
-              const result = view.experiments[item.experiment];
-              const t = result ? EXPERIMENT_STATUS[result.status] : undefined;
-              return (
-                <div key={i} style={{ padding: "8px 0" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
-                    <span className="muted">{i + 1}. 확인할 실험: {result?.claim ?? item.experiment}</span>
-                    {t && <span className={`s-pill ${t.tone}`}>{t.label}</span>}
-                  </div>
-                  <div className="s-pre">{item.claim}</div>
-                </div>
-              );
-            })}
-          </>
-        )}
-        <h3 className="s-sub">실험</h3>
-        <table className="s-table boxed">
-          <thead><tr><th>확인한 문장</th><th>영역</th><th>판정</th></tr></thead>
-          <tbody>
-            {Object.entries(view.experiments).map(([name, item]) => {
-              const t = EXPERIMENT_STATUS[item.status] ?? { label: item.status, tone: "neutral" as const };
-              return (
-                <tr key={name}>
-                  <td>{item.claim}{item.decided_by && <div className="faint">결정: {item.decided_by}</div>}</td>
-                  <td className="muted">{LAYER[layerOf(name)] ?? "-"}</td>
-                  <td><span className={`s-pill ${t.tone}`}>{t.label}</span></td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </>
-    );
-  }
-
-  if (index === 2) {
-    return (
-      <>
-        <Head step={step}>{tag}</Head>
-        {step.state === "todo" ? <p className="muted">조사가 끝나면 개발팀 인박스에 카드가 올라가고 알림이 가요.</p> : (
-          <>
-            <p className="muted" style={{ marginTop: 0 }}>조사가 끝나 개발팀 인박스에 이 카드가 올라갔어요.</p>
-            <Conclusion view={view} />
-          </>
-        )}
-      </>
-    );
-  }
-
-  if (index === 3 || index === 4) {
-    return (
-      <>
-        <Head step={step}>{tag}</Head>
-        {step.state === "now" ? <Action view={view} account={account} onDone={onDone} />
-          : step.state === "skip" ? <p className="muted">{index === 3 ? "캡슐에 이미 같은 시뮬레이터 실행이 있어서 사람에게 묻지 않았어요." : "재실행하지 않기로 해서 건너뛰었어요."}</p>
-          : step.state === "todo" ? <p className="muted">{step.note}.</p>
-          : index === 3 ? (
-            <dl className="s-dl">
-              <dt>결정</dt><dd>{sim?.decided_by} · {sim?.status === "declined" ? "재실행 안 함" : "승인하고 테스트팀에 요청"}</dd>
-              <dt>요청 내용</dt><dd>{sim?.claim}</dd>
-            </dl>
-          ) : <Action view={view} account={account} onDone={onDone} />}
-      </>
-    );
-  }
+function Overview({ view, vids }: { view: CapsuleView; vids: CaseVideos | null }) {
+  const flow = view.flow;
+  const r = view.result;
+  const p = flow?.package;
 
   return (
     <>
-      <Head step={step}>{tag}</Head>
-      {step.state === "todo" ? <p className="muted">진행 중인 단계가 끝나면 실험 결과로만 결론이 정해져요.</p> : <Conclusion view={view} />}
+      <StatusBanner view={view} vids={vids} />
+
+      <div className="ov">
+        <section className="s-card">
+          <h2>AI 분석</h2>
+          {flow && flow.analyses.length ? <AnalysisView flow={flow} /> : <p className="muted" style={{ margin: 0 }}>아직 없음</p>}
+        </section>
+        <div className="ov-side">
+          <section className="s-card">
+            <h2>결과</h2>
+            <KpiTable rows={[
+              { label: "v1 · 로컬", k: kpiOf(r.local) },
+              { label: "v1 · 클라우드 SIL", k: kpiOf(r.sil) },
+              ...(flow?.reruns.filter((x) => x.id !== "v1-server").map((x) => ({ label: x.version + " · " + (x.source === "carla_pc" ? "CARLA" : "재실행"), sub: shortSim(x.simulator), k: x.kpi.sil })) ?? []),
+            ]} compact />
+          </section>
+          {flow && <Conditions flow={flow} />}
+          {p && (
+            <section className="s-card">
+              <h2>패키지</h2>
+              <dl className="s-dl">
+                <dt>버전</dt><dd>{p.version} <span className="faint mono">{p.commit}</span></dd>
+                <dt>시나리오</dt><dd>{p.title} <span className="faint mono">{p.scenario}</span></dd>
+                <dt>파라미터</dt><dd className="mono">{p.parameter}={p.parameter_value} · seed {p.seed}</dd>
+                <dt>로컬</dt><dd>{shortSim(p.simulators.local)}</dd>
+                <dt>SIL</dt><dd>{shortSim(p.simulators.sil)}</dd>
+              </dl>
+            </section>
+          )}
+        </div>
+      </div>
+      {flow && flow.versions.length > 1 && <section className="s-card"><h2>버전</h2><Versions flow={flow} /></section>}
     </>
   );
 }
 
-function Conclusion({ view }: { view: CapsuleView }) {
-  const conclusion = view.diagnoses.experiments;
-  if (!conclusion) return <p className="muted">조사 에이전트가 아직 실험 중이에요.</p>;
+function KpiTable({ rows, compact }: { rows: { label: string; sub?: string; k: Kpi | undefined }[]; compact?: boolean }) {
   return (
-    <div className="s-callout accent">
-      <div className="faint">실험 결론</div>
-      <div style={{ fontSize: 18, fontWeight: 500, margin: "2px 0 6px" }}>{LAYER[conclusion.primary_layer] ?? conclusion.primary_layer}</div>
-      <p className="muted" style={{ margin: 0 }}>{conclusion.summary}</p>
-      <p className="faint" style={{ margin: "10px 0 0" }}>근본 원인(root cause)은 비워 두었어요. 개발자가 정해요.</p>
+    <table className="s-table boxed">
+      <thead><tr><th>실행</th><th>판정</th>{!compact && <th>충돌</th>}<th>최소 간격</th>{!compact && <th>제동 요청</th>}{!compact && <th>충돌 속도</th>}</tr></thead>
+      <tbody>
+        {rows.map((r) => r.k && (
+          <tr key={r.label}>
+            <td>{r.label}<div className="faint">{r.sub ?? shortSim(r.k.simulator)}</div></td>
+            <td><span className={"s-pill " + (r.k.verdict === "PASS" && !r.k.phantom_brake ? "success" : "danger")}>{r.k.verdict}{r.k.collision && compact ? " " + r.k.contact_s + "초" : ""}{r.k.phantom_brake ? " (조기 제동)" : ""}</span></td>
+            {!compact && <td>{r.k.collision ? r.k.contact_s + "초" : "-"}</td>}
+            <td className="mono">{r.k.min_gap_m} m</td>
+            {!compact && <td className="mono">{r.k.brake_request_s != null ? r.k.brake_request_s + "초" : "-"}</td>}
+            {!compact && <td className="mono">{r.k.contact_speed_mps != null ? r.k.contact_speed_mps + " m/s" : "-"}</td>}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function kpiOf(r: CapsuleView["result"]["sil"]): Kpi {
+  return { verdict: r.verdict, collision: r.verdict === "FAIL", contact_s: r.contact_s, contact_speed_mps: r.contact_speed_mps, min_gap_m: r.min_gap_m, brake_request_s: r.brake_request_s, phantom_brake: false, simulator: r.simulator };
+}
+
+function Conditions({ flow }: { flow: Flow }) {
+  const a = flow.analyses[0];
+  if (!a?.conditions.length) return null;
+  return (
+    <section className="s-card">
+      <h2>조건 차이</h2>
+      <table className="s-table boxed">
+        <thead><tr><th>조건</th><th>로컬</th><th>SIL</th></tr></thead>
+        <tbody>{a.conditions.map((c) => <tr key={c.key}><td>{c.label}</td><td className="mono">{c.local}</td><td className="mono">{c.sil}</td></tr>)}</tbody>
+      </table>
+    </section>
+  );
+}
+
+function AnalysisView({ flow }: { flow: Flow }) {
+  const [at, setAt] = useState(flow.analyses.length - 1);
+  const a = flow.analyses[Math.min(at, flow.analyses.length - 1)];
+  return (
+    <div className="an">
+      {flow.analyses.length > 1 && (
+        <div className="an-tabs">
+          {flow.analyses.map((x, i) => <button key={i} className={"s-btn small" + (i === at ? " primary" : "")} onClick={() => setAt(i)}>{x.version}</button>)}
+        </div>
+      )}
+      <div className="an-head">{a.headline}</div>
+      {a.narrative && <p style={{ margin: "6px 0 0" }}>{a.narrative}</p>}
+      <h3 className="s-sub">타임라인</h3>
+      <ul className="an-list">{a.timeline.map((l, i) => <li key={i}>{l}</li>)}</ul>
+      <h3 className="s-sub">원인</h3>
+      <p style={{ margin: 0 }}><span className="s-pill warning">{causeName(a.cause.kind)}</span> {a.cause.text}</p>
+      {a.proofs.length > 0 && <><h3 className="s-sub">실험</h3><ul className="an-list">{a.proofs.map((l, i) => <li key={i}>{l}</li>)}</ul></>}
+      {a.suspect && (
+        <>
+          <h3 className="s-sub">의심 코드</h3>
+          <p className="mono" style={{ margin: 0 }}>{a.suspect.path} · {a.suspect.symbol} · L{a.suspect.lines.join(", L")}</p>
+        </>
+      )}
+      {a.suggestion && (
+        <>
+          <h3 className="s-sub">제안 <SuggestionPills s={a.suggestion} /></h3>
+          <p style={{ margin: "0 0 6px" }}>{a.suggestion.why}</p>
+          <pre className="s-pre diff" title={a.suggestion.verified}>{diffLines(a.suggestion.patch)}</pre>
+        </>
+      )}
+      {a.alternatives.length > 0 && (
+        <>
+          <h3 className="s-sub">다른 후보</h3>
+          <table className="s-table boxed">
+            <thead><tr><th>변경</th><th>SIL</th></tr></thead>
+            <tbody>{a.alternatives.map((x, i) => <tr key={i}><td className="mono">{x.path.split("/").at(-1)} {x.name} → {x.to}</td><td><span className={"s-pill " + (x.passes ? "success" : "danger")}>{x.passes ? "PASS" : "FAIL"}</span> <span className="faint">{kpiText(x.sil)}</span></td></tr>)}</tbody>
+          </table>
+        </>
+      )}
     </div>
   );
 }
 
-function layerOf(name: string) {
-  return ({ remove_sight: "perception", remove_sensor: "perception", replay_software: "planning", remove_brake: "control", sil_simulator_local: "environment" } as Record<string, string>)[name] ?? "";
-}
-
-function ResultRow({ label, run }: { label: string; run: RunResult }) {
+/** The server pre-run, and the real CARLA run of the same code when the runner has one. */
+function SuggestionPills({ s }: { s: Suggestion & { carla?: CarlaCheck } }) {
   return (
-    <tr>
-      <td>{label}<div className="faint">{run.simulator}</div></td>
-      <td>
-        <span className={`s-pill ${run.verdict === "PASS" ? "success" : "danger"}`}>{run.verdict}</span>
-        <div className="faint">
-          {run.contact_s != null ? `충돌 ${run.contact_s}초, 상대속도 ${run.contact_speed_mps} m/s` : `최소 간격 ${run.min_gap_m} m`}
-        </div>
-      </td>
-      <td className="muted">{run.brake_request_s != null ? `${run.brake_request_s}초` : "-"}</td>
-    </tr>
+    <span className="sp" title={s.verified}>
+      {s.passes ? <span className="s-pill success">사전 실행 PASS</span> : <span className="s-pill danger">사전 실행 FAIL</span>}
+      {s.carla && (s.carla.verdict === "PASS"
+        ? <span className="s-pill success">CARLA PASS</span>
+        : <span className="s-pill danger" data-testid="carla-fail">CARLA {s.carla.contact_s}초 충돌</span>)}
+    </span>
   );
 }
 
-function Action({ view, account, onDone }: { view: CapsuleView; account: Account; onDone: () => void }) {
+function Versions({ flow }: { flow: Flow }) {
+  return (
+    <>
+      <table className="s-table boxed">
+        <thead><tr><th>버전</th><th>작성</th><th>변경 이유</th><th>바뀐 곳</th><th>재실행</th></tr></thead>
+        <tbody>
+          {flow.versions.map((v) => {
+            const r = flow.reruns.filter((x) => x.version === v.version && x.id !== "v1-server").at(-1);
+            return (
+              <tr key={v.version}>
+                <td><b>{v.version}</b><div className="faint mono">{v.commit}</div></td>
+                <td>{v.by}<div className="faint">{formatTime(v.at)}</div></td>
+                <td>{v.why}</td>
+                <td className="mono faint">{v.changed.length ? v.changed.map((c) => c.path.split("/").at(-1) + ":" + c.lines.join(",")).join(" ") : "기준"}</td>
+                <td>{v.version === "v1" ? <span className="s-pill danger">SIL FAIL</span> : r ? <span className={"s-pill " + (r.verdict === "PASS" ? "success" : "danger")}>{r.verdict}</span> : <span className="faint">대기</span>}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {flow.versions.filter((v) => v.patch).map((v) => (
+        <details key={v.version} style={{ marginTop: 6 }}>
+          <summary className="faint">{v.version} 패치</summary>
+          <pre className="s-pre diff">{diffLines(v.patch)}</pre>
+        </details>
+      ))}
+    </>
+  );
+}
+
+/* ───────────────────────── code ───────────────────────── */
+
+function CodeTab({ view, account, onDone, now, applyAsk, onApplied }: {
+  view: CapsuleView; account: Account; onDone: () => void; now: boolean; applyAsk: number; onApplied: () => void;
+}) {
+  const flow = view.flow;
+  const a = flow?.analyses.at(-1);
+  const current = flow?.current ?? "v1";
+  const [version, setVersion] = useState<string | null>(null);
+  const shownVersion = version ?? current;
+  const [files, setFiles] = useState<Record<string, string> | null>(null);
+  const [edited, setEdited] = useState<Record<string, string>>({});
+  const [path, setPath] = useState<string | null>(null);
+  const [why, setWhy] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const sim = view.experiments.sil_simulator_local;
-  const url = `/v1/capsules/${view.capsule_key}/sil-simulator`;
+  const [uploadOpen, setUploadOpen] = useState(false);
 
-  async function send(path: string, body: unknown) {
-    setBusy(true);
-    setError(null);
+  useEffect(() => {
+    call<{ files: Record<string, string> }>("/v1/capsules/" + view.capsule_key + "/code?version=" + shownVersion).then((d) => { setFiles(d.files); setEdited({}); }).catch(() => undefined);
+  }, [view.capsule_key, shownVersion]);
+
+  const editable = now && account.role === "dev" && shownVersion === current;
+  const open = path && files?.[path] != null ? path : a?.suspect?.path && files?.[a.suspect.path] != null ? a.suspect.path : Object.keys(files ?? {})[0] ?? "";
+  const source = edited[open] ?? files?.[open] ?? "";
+  const dirty = Object.entries(edited).filter(([p, src]) => files && src !== files[p]);
+  const changedHere = useMemo(() => {
+    if (!files || !edited[open]) return [];
+    const a1 = files[open].split("\n"), b1 = edited[open].split("\n");
+    return b1.map((l, i) => (l !== a1[i] ? i + 1 : 0)).filter(Boolean);
+  }, [files, edited, open]);
+  const verInfo = flow?.versions.find((v) => v.version === shownVersion);
+  const changedFiles = new Set(verInfo?.changed.map((c) => c.path) ?? []);
+  const sha = (p: string) => flow?.package.files.find((f) => f.path === p)?.sha;
+
+  const applySuggestion = useCallback(() => {
+    const sug = a?.suggestion;
+    if (!sug || !files || files[sug.path] == null) return false;
+    setVersion(null);
+    setPath(sug.path);
+    setEdited((e) => ({ ...e, [sug.path]: withConstant(e[sug.path] ?? files[sug.path], sug.name, sug.to) }));
+    setWhy((w) => w || sug.path.split("/").at(-1) + " " + sug.name + " " + sug.from + " → " + sug.to + " (AI 제안)");
+    return true;
+  }, [a, files]);
+
+  useEffect(() => {
+    if (applyAsk > 0 && applySuggestion()) onApplied();
+  }, [applyAsk, applySuggestion, onApplied]);
+
+  if (!flow || !a) return <p className="muted">AI 분석 뒤에 열려요.</p>;
+
+  async function send() {
+    setBusy(true); setError(null);
     try {
-      await call(`${url}/${path}`, { method: "POST", body: JSON.stringify(body) });
+      await call("/v1/capsules/" + view.capsule_key + "/versions", { method: "POST", body: JSON.stringify({ by: account.name, why, files: Object.fromEntries(dirty) }) });
+      setEdited({}); setWhy("");
       onDone();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "보내지 못했어요");
-    } finally {
-      setBusy(false);
-    }
+    } catch (e) { setError(e instanceof Error ? e.message : "보내지 못했어요"); } finally { setBusy(false); }
+  }
+
+  const next = "v" + (flow.versions.length + 1);
+  const hl = open === a.suspect?.path ? a.suspect.lines : [];
+  const zipName = view.scenario + "_" + shownVersion + ".zip";
+  const filesFor = (src: Record<string, string>) => Object.fromEntries(Object.entries(src).map(([p, t]) => [p.replace(/^sil-failure-platform\//, ""), t]));
+
+  return (
+    <>
+      <div className="cx-bar">
+        <label className="cx-ver">
+          <span className="faint">버전</span>
+          <select className="s-input" value={shownVersion} onChange={(e) => { setVersion(e.target.value === current ? null : e.target.value); setPath(null); }}>
+            {flow.versions.map((v) => <option key={v.version} value={v.version}>{v.version}{v.version === current ? " (현재)" : ""} · {v.commit}</option>)}
+          </select>
+        </label>
+        <span className="s-spacer" />
+        {editable && <button className={"s-btn small" + (uploadOpen ? " primary" : "")} onClick={() => setUploadOpen(!uploadOpen)}>파일 업로드</button>}
+        <button className="s-btn small" data-testid="download-zip" disabled={!files} onClick={() => files && downloadZip(zipName, filesFor(files))}>⤓ 전체 받기 (.zip)</button>
+      </div>
+
+      {editable && uploadOpen && (
+        <UploadPanel view={view} flow={flow} account={account} onDone={onDone}
+          onLoadEditor={(f) => { setEdited({ ...edited, ...f }); setPath(Object.keys(f)[0] ?? null); setUploadOpen(false); }} />
+      )}
+
+      <div className="cx">
+        <ul className="fl" aria-label="파일">
+          {Object.keys(files ?? {}).map((p) => {
+            const name = p.split("/").at(-1)!;
+            const mod = edited[p] != null && files && edited[p] !== files[p];
+            return (
+              <li key={p} className={"fl-row" + (p === open ? " on" : "")}>
+                <button className="fl-open" onClick={() => setPath(p)} title={p + (sha(p) ? " · " + sha(p) : "")}>
+                  <span className="fl-name mono">{name}{mod ? " ●" : ""}</span>
+                  <span className="fl-path mono">{p.split("/").slice(0, -1).join("/")}</span>
+                  <span className="fl-tags">
+                    {p === a.suspect?.path && <span className="s-pill warning">의심</span>}
+                    {changedFiles.has(p) && <span className="s-pill accent">변경</span>}
+                  </span>
+                </button>
+                <button className="fl-dl" aria-label={name + " 받기"} title={name + " 받기"} onClick={() => downloadText(name, files![p])}>⤓</button>
+              </li>
+            );
+          })}
+        </ul>
+        <div className="cx-edit">
+          <div className="cx-path mono">
+            {open}
+            {open && <button className="s-btn ghost small" onClick={() => downloadText(open.split("/").at(-1)!, files?.[open] ?? source)}>⤓ 받기</button>}
+            {!editable && <span className="faint">읽기 전용</span>}
+          </div>
+          {files ? <CodePane path={open} source={source} highlight={hl} changed={changedHere} editable={editable} onChange={(src) => setEdited({ ...edited, [open]: src })} /> : <p className="muted">불러오는 중…</p>}
+          <div className="cx-legend faint"><i className="hl" /> AI 의심 <i className="ch" /> 수정됨</div>
+          {editable && (
+            <div className="cx-send">
+              <button className="s-btn small" onClick={applySuggestion} disabled={!a.suggestion}>AI 제안 적용</button>
+              <input id="why" className="s-input" value={why} onChange={(e) => setWhy(e.target.value)} placeholder="변경 이유 (테스트팀에 표시)" aria-label="변경 이유" />
+              <button className="s-btn primary" data-testid="send-version" disabled={busy || !dirty.length || !why.trim()} onClick={send}>
+                {busy ? "보내는 중…" : next + " 보내기"}{dirty.length ? " · 파일 " + dirty.length + "개" : ""}
+              </button>
+              {error && <p className="s-error">{error}</p>}
+            </div>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
+/* ───────────────────────── replay ───────────────────────── */
+
+function pick(runs: ReplayRun[], ...ids: string[]) {
+  return ids.map((i) => runs.find((r) => r.id === i)).filter((r): r is ReplayRun => !!r);
+}
+
+function divergenceMarks(a?: Analysis): Mark[] {
+  return a?.divergence ? [{ t: a.divergence.t, label: "처음 갈라짐" }] : [];
+}
+
+function latestPair(flow: Flow | undefined, runs: ReplayRun[]) {
+  const v = flow?.analyses.at(-1)?.version ?? "v1";
+  const pair = pick(runs, v + "-server-local", v + "-server-sil");
+  return pair.length === 2 ? pair : pick(runs, "local", "sil");
+}
+
+function ReplayTab({ view, runs, vids }: { view: CapsuleView; runs: ReplayRun[]; vids: CaseVideos | null }) {
+  const flow = view.flow;
+  const a = flow?.analyses.at(-1);
+  const pair = latestPair(flow ?? undefined, runs);
+  const lastRun = flow?.reruns.filter((r) => r.id !== "v1-server").at(-1);
+  const after = lastRun ? pick(runs, "v1-server-sil", lastRun.version + "-server-sil", lastRun.version + "-carla-sil") : [];
+  if (runs.length === 0) return <p className="muted">불러오는 중…</p>;
+  return (
+    <>
+      {pair.length === 2 && (
+        <section className="s-card">
+          <h2>{a?.version ?? "v1"} · 로컬 vs 클라우드 SIL</h2>
+          <Replay runs={pair} marks={divergenceMarks(a ?? flow?.analyses[0])} videos={pairSlots(vids, a?.version ?? "v1")} />
+        </section>
+      )}
+      {lastRun && after.length >= 2 && (
+        <section className="s-card">
+          <h2>v1 vs {lastRun.version} · SIL 조건</h2>
+          <Replay runs={after} videos={beforeAfterSlots(vids, lastRun.version)} />
+        </section>
+      )}
+    </>
+  );
+}
+
+function noEsmini(vids: CaseVideos, v: string) {
+  const r = vids.renderer;
+  if (r.rendering.includes(v)) return "esmini 녹화 중…";
+  if (!r.available) return "esmini 녹화 불가 (" + r.reason + ")";
+  if (r.error) return "esmini 녹화 실패: " + r.error;
+  return "esmini 영상 없음";
+}
+const NO_CARLA = (v: string) => v + " CARLA 영상 없음";
+
+/** Local (esmini) next to cloud SIL for one version: CARLA when the runner filmed it, else the server's esmini SIL film. */
+function pairSlots(vids: CaseVideos | null, v: string): VideoSlot[] | undefined {
+  if (!vids) return undefined;
+  const x = vids.versions[v];
+  const sil = x?.sil_carla ?? x?.sil_esmini ?? null;
+  return [
+    { key: "local-" + v, title: "로컬 · esmini · " + v, entry: x?.local_esmini ?? null, missing: noEsmini(vids, v) },
+    { key: "sil-" + v, title: "클라우드 SIL · " + (sil?.simulator_kind === "esmini" ? "esmini" : "CARLA") + " · " + v, entry: sil, missing: NO_CARLA(v) },
+  ];
+}
+
+/** Before (v1) and after (v) under SIL conditions, on the same simulator: CARLA when both exist, else esmini. */
+function beforeAfterSlots(vids: CaseVideos | null, v: string): VideoSlot[] | undefined {
+  if (!vids) return undefined;
+  const before = vids.versions.v1, after = vids.versions[v];
+  const carla = !!after?.sil_carla || !after?.sil_esmini;
+  const sim = carla ? "CARLA" : "esmini";
+  const choose = (x?: VersionVideos) => (carla ? x?.sil_carla : x?.sil_esmini) ?? null;
+  const why = (ver: string) => (carla ? NO_CARLA(ver) : noEsmini(vids, ver));
+  return [
+    { key: "before", title: "v1 · " + sim + " SIL", entry: choose(before), missing: why("v1") },
+    { key: "after", title: v + " · " + sim + " SIL", entry: choose(after), missing: why(v) },
+  ];
+}
+
+/* ───────────────────────── rerun ───────────────────────── */
+
+function RerunTab({ view, runs, vids, account, onRerun, busy, onDone, now }: {
+  view: CapsuleView; runs: ReplayRun[]; vids: CaseVideos | null; account: Account; onRerun: () => void; busy: boolean; onDone: () => void; now: boolean;
+}) {
+  const flow = view.flow;
+  const [error, setError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  if (!flow) return <p className="muted">수정 버전이 오면 열려요.</p>;
+  const v = flow.current;
+  const ver = flow.versions.at(-1)!;
+  const mine = now && account.role === "test";
+  const lastRun = flow.reruns.filter((r) => r.id !== "v1-server").at(-1);
+  const shownVersion = now ? v : lastRun?.version;
+  const beforeAfter = shownVersion ? pick(runs, "v1-server-sil", shownVersion + "-server-sil", shownVersion + "-carla-sil") : [];
+
+  async function downloadBundle() {
+    const data = await call<unknown>("/v1/capsules/" + view.capsule_key + "/bundle");
+    downloadText(flow!.carla.bundle, JSON.stringify(data, null, 2));
   }
 
   async function upload(file: File | undefined) {
     if (!file) return;
-    let run: unknown;
+    setError(null);
+    if (file.name !== flow!.carla.file) { setError(flow!.carla.file + " 파일이 필요해요 (받은 파일: " + file.name + ")"); return; }
+    let body: unknown;
+    try { body = JSON.parse(await file.text()); } catch { setError("JSON 파일이 아니에요"); return; }
+    setUploading(true);
     try {
-      run = JSON.parse(await file.text());
-    } catch {
-      setError("JSON 파일이 아니에요");
-      return;
-    }
-    await send("result", run);
+      await call("/v1/capsules/" + view.capsule_key + "/reruns/carla?by=" + encodeURIComponent(account.name), { method: "POST", body: JSON.stringify(body) });
+      onDone();
+    } catch (e) { setError(e instanceof Error ? e.message : "올리지 못했어요"); } finally { setUploading(false); }
   }
 
-  if (view.status !== "diagnosed") {
-    return <div className="s-callout accent">조사 에이전트가 증거를 모으고 실험하는 중이에요. 끝나면 개발팀에 알림이 가요.</div>;
-  }
-  if (!sim) return null;
-
-  const command = (sim.evidence as { command?: string } | null)?.command;
-
-  if (sim.status === "waiting_for_approval") {
-    return account.role === "dev" ? (
-      <div className="s-callout accent">
-        <div style={{ fontWeight: 500 }}>테스트팀 SIL 시뮬레이터에서 재실행할까요?</div>
-        <p className="muted" style={{ margin: "4px 0 10px" }}>{sim.claim}. 이 실험은 테스트팀 장비가 필요해서 사람이 승인해야 해요.</p>
-        <div style={{ display: "flex", gap: 8 }}>
-          <button className="s-btn primary" data-testid="approve" disabled={busy} onClick={() => send("decision", { approved: true, by: account.name })}>승인하고 테스트팀에 요청</button>
-          <button className="s-btn" disabled={busy} onClick={() => send("decision", { approved: false, by: account.name })}>재실행 안 함</button>
-        </div>
-        {error && <p className="s-error">{error}</p>}
-      </div>
-    ) : <div className="s-callout accent">개발팀이 재실행 여부를 정하는 중이에요. 승인되면 알림이 와요.</div>;
-  }
-
-  if (sim.status === "waiting_for_result") {
-    return account.role === "test" ? (
-      <div className="s-callout">
-        <div style={{ fontWeight: 500 }}>{sim.decided_by}님이 SIL 재실행을 요청했어요</div>
-        <p className="muted" style={{ margin: "4px 0 6px" }}>SIL 조건을 뺀 이상적인 조건으로 테스트팀 시뮬레이터에서 돌리고, 나온 실행 JSON을 올려 주세요.</p>
-        {command && <div className="s-pre">{command}</div>}
-        <label className="s-btn primary" style={{ display: "inline-block", marginTop: 10 }}>
-          {busy ? "올리는 중…" : "실행 JSON 올리기"}
-          <input type="file" accept="application/json,.json" data-testid="upload" hidden disabled={busy} onChange={(e) => upload(e.target.files?.[0])} />
-        </label>
-        {error && <p className="s-error">{error}</p>}
-      </div>
-    ) : <div className="s-callout">테스트팀이 SIL 시뮬레이터에서 재실행하는 중이에요. 결과가 올라오면 알림이 와요.</div>;
-  }
-
-  if (!sim.decided_by) return null; // the capsule already held a run on that simulator, so nobody was asked
-  if (sim.status === "declined") return <div className="s-callout accent">{sim.decided_by}님이 재실행하지 않기로 했어요.</div>;
   return (
-    <div className="s-callout success">
-      테스트팀 재실행 결과: <b>{EXPERIMENT_STATUS[sim.status]?.label ?? sim.status}</b>{sim.decided_by ? ` (승인 ${sim.decided_by})` : ""}. 실험 결론에 반영했어요.
+    <>
+      {now && (
+        <section className="s-card rr">
+          <div className="rr-row">
+            <div>
+              <div className="rr-title">{v} <span className="faint">· {ver.by} · {formatTime(ver.at)}</span></div>
+              <div className="muted">{ver.why}</div>
+              <div className="faint mono">{view.scenario} · {view.parameter_value} · seed {view.seed} · SIL 조건</div>
+            </div>
+            <span className="s-spacer" />
+            {mine ? <button className="s-btn primary" data-testid="rerun" disabled={busy} onClick={onRerun}>{busy ? "돌리는 중…" : v + " 재실행"}</button> : <span className="s-pill neutral">테스트팀 차례</span>}
+          </div>
+          <details className="rr-carla">
+            <summary>CARLA로 확인 (테스트 PC)</summary>
+            <ol className="carla-steps">
+              <li><button className="s-btn small" onClick={downloadBundle}>⤓ {flow.carla.bundle}</button></li>
+              <li><div className="s-pre">{flow.carla.command}</div></li>
+              <li>
+                {mine ? (
+                  <label className="s-btn small" style={{ display: "inline-block" }}>
+                    {uploading ? "올리는 중…" : flow.carla.file + " 업로드"}
+                    <input type="file" accept="application/json,.json" data-testid="upload" hidden disabled={uploading} onChange={(e) => upload(e.target.files?.[0])} />
+                  </label>
+                ) : <span className="mono">{flow.carla.file}</span>}
+              </li>
+            </ol>
+          </details>
+          {error && <div className="up-err">{error}</div>}
+        </section>
+      )}
+
+      {flow.reruns.length > 0 ? (
+        <section className="s-card">
+          <h2>재실행 결과</h2>
+          <KpiTable rows={flow.reruns.flatMap((r) => [
+            { label: r.version + " · SIL", sub: (r.source === "carla_pc" ? "테스트 PC · " : "서버 · ") + shortSim(r.simulator) + " · " + r.by, k: r.kpi.sil },
+            ...(r.kpi.local ? [{ label: r.version + " · 로컬", sub: "서버 · " + shortSim(r.simulator), k: r.kpi.local }] : []),
+          ])} />
+        </section>
+      ) : !now && <p className="muted">재실행 기록 없음</p>}
+
+      {beforeAfter.length >= 2 ? (
+        <section className="s-card">
+          <h2>v1 vs {shownVersion}</h2>
+          <Replay runs={beforeAfter} videos={beforeAfterSlots(vids, shownVersion!)} />
+        </section>
+      ) : now && vids && (
+        <section className="s-card">
+          <h2>v1 vs {v} · 영상</h2>
+          <SimVideos slots={beforeAfterSlots(vids, v)!} />
+        </section>
+      )}
+    </>
+  );
+}
+
+/* ───────────────────────── upload ───────────────────────── */
+
+function diffLines(text: string) {
+  return text.split("\n").map((l, i) => <span key={i} className={l.startsWith("+") && !l.startsWith("+++") ? "add" : l.startsWith("-") && !l.startsWith("---") ? "del" : ""}>{l + "\n"}</span>);
+}
+
+function uploadWhy(u: UploadResult, withSuggestion: boolean) {
+  const parts = u.changed.flatMap((f) => f.constants.length ? f.constants.map((c) => c.name + " " + c.from + "→" + c.to) : f.symbols.map((x) => f.path.split("/").at(-1) + " " + x));
+  const sug = u.analysis.suggestion;
+  return ("업로드 " + u.filename + ": " + parts.join(", ") + (withSuggestion && sug ? " + " + sug.name + " " + sug.from + "→" + sug.to + " (AI 제안)" : "")).slice(0, 480);
+}
+
+/** The dev team uploads a .py or .ipynb; the server maps, diffs, runs and explains it. */
+function UploadPanel({ view, flow, account, onDone, onLoadEditor }: {
+  view: CapsuleView; flow: Flow; account: Account; onDone: () => void; onLoadEditor: (files: Record<string, string>) => void;
+}) {
+  const last = flow.uploads?.filter((u) => u.version === flow.current).at(-1) ?? null;
+  const [res, setRes] = useState<UploadResult | null>(last);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const next = "v" + (flow.versions.length + 1);
+
+  async function pickFile(file: File | undefined) {
+    if (!file) return;
+    setError(null);
+    const ext = file.name.includes(".") ? "." + file.name.split(".").at(-1)!.toLowerCase() : "";
+    if (ext !== ".py" && ext !== ".ipynb") { setError(".py 또는 .ipynb만 올릴 수 있어요"); return; }
+    setBusy("analyse");
+    try {
+      const content = await file.text();
+      setRes(await call<UploadResult>("/v1/capsules/" + view.capsule_key + "/uploads", { method: "POST", body: JSON.stringify({ by: account.name, filename: file.name, content }) }));
+    } catch (e) { setError(e instanceof Error ? e.message : "올리지 못했어요"); } finally { setBusy(null); }
+  }
+
+  async function send(files: Record<string, string>, why: string, source: string) {
+    setBusy("send"); setError(null);
+    try {
+      await call("/v1/capsules/" + view.capsule_key + "/versions", { method: "POST", body: JSON.stringify({ by: account.name, why, files, source }) });
+      onDone();
+    } catch (e) { setError(e instanceof Error ? e.message : "보내지 못했어요"); } finally { setBusy(null); }
+  }
+
+  const a = res?.analysis;
+  return (
+    <div className="up" data-testid="upload-panel">
+      <div className="up-drop">
+        <label className="s-btn primary small" style={{ display: "inline-block" }}>
+          {busy === "analyse" ? "분석 중…" : "파일 선택"}
+          <input type="file" accept=".py,.ipynb,text/x-python,application/x-ipynb+json" data-testid="code-upload" hidden disabled={!!busy} onChange={(e) => { pickFile(e.target.files?.[0]); e.target.value = ""; }} />
+        </label>
+        <span className="faint">.py · .ipynb</span>
+      </div>
+      {error && <div className="up-err" data-testid="upload-error">{error}</div>}
+      {res && a && (
+        <div data-testid="upload-result" style={{ marginTop: 12 }}>
+          <div className="an-head">{a.headline} <span className="faint mono" style={{ fontSize: 12, fontWeight: 400 }}>{res.filename}{res.kind === "ipynb" ? " · 셀 " + res.cells.join(", ") : ""}</span></div>
+          <div className="s-grid2" style={{ marginTop: 10 }}>
+            <div>
+              <h3 className="s-sub">변경 ({res.version} 대비)</h3>
+              {res.changed.map((f) => <pre key={f.path} className="s-pre diff">{diffLines(f.diff)}</pre>)}
+              <ul className="an-list">{a.summary.map((l, i) => <li key={i}>{l}</li>)}</ul>
+            </div>
+            <div>
+              <h3 className="s-sub">사전 실행</h3>
+              <KpiTable compact rows={[
+                ...(res.kpi.current.sil ? [{ label: res.version + " · SIL", k: res.kpi.current.sil }] : []),
+                { label: "업로드 · SIL", k: res.kpi.upload.sil },
+                { label: "업로드 · 로컬", k: res.kpi.upload.local },
+              ]} />
+              <ul className="an-list" style={{ marginTop: 8 }}>{a.explain.map((l, i) => <li key={i}>{l}</li>)}</ul>
+              {a.suggestion && (
+                <>
+                  <h3 className="s-sub">추가 제안 <SuggestionPills s={a.suggestion} /></h3>
+                  <pre className="s-pre diff">{diffLines(a.suggestion.patch)}</pre>
+                </>
+              )}
+            </div>
+          </div>
+          {(res.videos.sil || res.videos.local) && (
+            <SimVideos slots={[
+              { key: "u-local", title: "로컬 · esmini", entry: res.videos.local, missing: "esmini 영상 없음" },
+              { key: "u-sil", title: "SIL · CARLA", entry: res.videos.sil, missing: "CARLA 영상 없음" },
+            ]} />
+          )}
+          <div className="up-actions">
+            <button className="s-btn primary" data-testid="send-upload" disabled={!!busy} onClick={() => send(res.files, uploadWhy(res, false), "upload:" + res.filename)}>
+              {busy === "send" ? "보내는 중…" : next + " 보내기"}
+            </button>
+            {a.suggestion && (
+              <button className="s-btn" data-testid="send-upload-suggestion" disabled={!!busy} onClick={() => send(a.suggestion!.files, uploadWhy(res, true), "upload:" + res.filename + "+ai")}>
+                제안 포함해서 보내기
+              </button>
+            )}
+            <button className="s-btn" disabled={!!busy} onClick={() => onLoadEditor(res.files)}>편집기로 열기</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ───────────────────────── test team ───────────────────────── */
+
+/** The test team's turn: run the new version, see how it compares with the failure it came from. */
+function VerifyTab({ view, runs, vids, account, onRerun, busy, onDone }: {
+  view: CapsuleView; runs: ReplayRun[]; vids: CaseVideos | null; account: Account; onRerun: () => void; busy: boolean; onDone: () => void;
+}) {
+  const s = view.stage;
+  const flow = view.flow;
+  const passed = s.state === "passed";
+  const now = !passed && s.index === 4;
+  const a = flow?.analyses.at(-1);
+  const r = view.result;
+  return (
+    <>
+      <StatusBanner view={view} vids={vids} />
+      {!passed && s.index === 3 && (
+        <div className="s-callout"><b>개발팀 수정 중</b> · {flow?.current ?? "v1"} 다음 버전이 오면 여기서 재실행해요</div>
+      )}
+      {flow && (now || flow.reruns.some((x) => x.id !== "v1-server")) && (
+        <RerunTab view={view} runs={runs} vids={vids} account={account} onRerun={onRerun} busy={busy} onDone={onDone} now={now} />
+      )}
+      <div className="ov">
+        <section className="s-card">
+          <h2>처음 실패</h2>
+          <KpiTable rows={[{ label: "v1 · 로컬", k: kpiOf(r.local) }, { label: "v1 · 클라우드 SIL", k: kpiOf(r.sil) }]} />
+        </section>
+        {a && (
+          <section className="s-card">
+            <h2>AI 분석</h2>
+            <div className="an-head">{a.headline}</div>
+            <p style={{ margin: "6px 0 0" }}><span className="s-pill warning">{causeName(a.cause.kind)}</span> {a.cause.text}</p>
+          </section>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** What the dev team changed, version by version, as the test team reads it. */
+function ChangesTab({ view }: { view: CapsuleView }) {
+  const flow = view.flow;
+  if (!flow) return <p className="muted">코드 인계 정보 없음</p>;
+  const latest = flow.versions.at(-1)!.version;
+
+  async function zip(version: string) {
+    const d = await call<{ files: Record<string, string> }>("/v1/capsules/" + view.capsule_key + "/code?version=" + version);
+    downloadZip(view.scenario + "_" + version + ".zip", Object.fromEntries(Object.entries(d.files).map(([p, t]) => [p.replace(/^sil-failure-platform\//, ""), t])));
+  }
+
+  return (
+    <>
+      {flow.versions.length === 1 && <div className="s-callout">아직 수정 버전 없음 · 개발팀이 v1을 고치는 중</div>}
+      {[...flow.versions].reverse().map((v) => {
+        const run = flow.reruns.filter((x) => x.version === v.version && x.id !== "v1-server").at(-1);
+        return (
+          <section key={v.version} className="s-card chg">
+            <div className="chg-head">
+              <b>{v.version}</b>
+              <span className="faint mono">{v.commit}</span>
+              {v.version === "v1"
+                ? <span className="s-pill danger">SIL FAIL</span>
+                : run ? <span className={"s-pill " + (run.verdict === "PASS" ? "success" : "danger")}>{run.source === "carla_pc" ? "CARLA " : ""}{run.verdict}</span>
+                  : <span className="s-pill accent">재실행 대기</span>}
+              <span className="s-spacer" />
+              <span className="faint">{v.by} · {formatTime(v.at)}</span>
+              <button className="s-btn small" onClick={() => zip(v.version)}>⤓ 코드 (.zip)</button>
+            </div>
+            {v.version === "v1" ? <p className="muted chg-why">인계받은 코드 (기준)</p> : <p className="chg-why">{v.why}</p>}
+            {v.changed.length > 0 && (
+              <ul className="chg-files">
+                {v.changed.map((c) => <li key={c.path} className="mono">{c.path.replace(/^sil-failure-platform\//, "")} <span className="faint">L{c.lines.join(", L")}</span></li>)}
+              </ul>
+            )}
+            {v.patch && (
+              <details open={v.version === latest}>
+                <summary className="faint">변경 줄 보기</summary>
+                <pre className="s-pre diff">{diffLines(v.patch)}</pre>
+              </details>
+            )}
+          </section>
+        );
+      })}
+    </>
+  );
+}
+
+/* ───────────────────────── capsule ───────────────────────── */
+
+type CapsuleFile = { name: string; content_type: string; size: number };
+type Realism = { name: string; line_of_sight: boolean; lidar_hz: number; position_noise_m: number; brake_dead_time_s: number; brake_jerk_mps3: number | null; friction_g: number | null };
+type CapsuleManifest = {
+  capsule_key: string; schema_version: string; seed: number; local_seed: number; backend: string; simulator: string;
+  scenario: { key: string; title: string; parameter: string; parameter_value: number; event_s: number | null };
+  vehicle: { length_m: number; width_m: number; ego_speed_mps: number; mass_kg: number | null };
+  realism: Record<"local" | "sil", Realism>;
+  code_versions: { stack: string; fidelity_revision: string; converter: string; telemetry: string };
+  sources: Record<string, string>;
+};
+
+const REALISM_ROWS: [keyof Realism, string, (v: any) => string][] = [
+  ["line_of_sight", "가려짐", (v) => (v ? "반영" : "없음")],
+  ["lidar_hz", "라이다 주기", (v) => v + " Hz"],
+  ["position_noise_m", "위치 노이즈", (v) => v + " m"],
+  ["brake_dead_time_s", "브레이크 지연", (v) => v + " s"],
+  ["brake_jerk_mps3", "브레이크 저크", (v) => (v == null ? "-" : v + " m/s³")],
+  ["friction_g", "노면 마찰", (v) => (v == null ? "-" : v + " g")],
+];
+
+function size(n: number) {
+  return n < 1024 ? n + " B" : n < 1024 * 1024 ? (n / 1024).toFixed(1) + " KB" : (n / 1024 / 1024).toFixed(1) + " MB";
+}
+
+/** The capsule as the test team handed it over: what it holds, and its files to take away. */
+function CapsuleTab({ view }: { view: CapsuleView }) {
+  const [data, setData] = useState<{ manifest: CapsuleManifest; files: CapsuleFile[] } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const base = "/v1/capsules/" + view.capsule_key + "/capsule";
+  useEffect(() => { call<{ manifest: CapsuleManifest; files: CapsuleFile[] }>(base).then(setData).catch((e: Error) => setError(e.message)); }, [base]);
+
+  async function zipAll() {
+    const text = data!.files.filter((f) => !f.name.endsWith(".parquet"));
+    const parts = await Promise.all(text.map((f) => fetch(base + "/" + f.name).then((r) => r.text())));
+    downloadZip(view.capsule_key + ".zip", Object.fromEntries(text.map((f, i) => [f.name, parts[i]])));
+  }
+
+  if (error) return <p className="s-error">{error}</p>;
+  if (!data) return <p className="muted">불러오는 중…</p>;
+  const m = data.manifest;
+  return (
+    <div className="ov">
+      <div style={{ display: "grid", gap: 12, alignContent: "start" }}>
+        <section className="s-card">
+          <div className="chg-head">
+            <h2 style={{ margin: 0 }}>파일</h2>
+            <span className="faint mono">{m.capsule_key}</span>
+            <span className="s-spacer" />
+            <button className="s-btn small" data-testid="capsule-zip" onClick={zipAll}>⤓ 전체 받기 (.zip)</button>
+          </div>
+          <table className="s-table boxed" style={{ marginTop: 10 }}>
+            <tbody>
+              {data.files.map((f) => (
+                <tr key={f.name}>
+                  <td className="mono">{f.name}</td>
+                  <td className="faint" style={{ width: 90, textAlign: "right" }}>{size(f.size)}</td>
+                  <td style={{ width: 40 }}><a className="s-btn small" href={base + "/" + f.name} download title={f.name + " 받기"}>⤓</a></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+        <section className="s-card">
+          <h2>현실 조건</h2>
+          <table className="s-table boxed">
+            <thead><tr><th>조건</th><th>로컬</th><th>SIL</th></tr></thead>
+            <tbody>
+              {REALISM_ROWS.map(([k, label, fmt]) => {
+                const differs = m.realism.local[k] !== m.realism.sil[k];
+                return <tr key={k} className={differs ? "diff-row" : undefined}><td>{label}</td><td className="mono">{fmt(m.realism.local[k])}</td><td className="mono">{fmt(m.realism.sil[k])}</td></tr>;
+              })}
+            </tbody>
+          </table>
+        </section>
+      </div>
+      <div className="ov-side">
+        <section className="s-card">
+          <h2>장면</h2>
+          <dl className="s-dl">
+            <dt>시나리오</dt><dd>{m.scenario.title || m.scenario.key} <span className="faint mono">{m.scenario.key}</span></dd>
+            <dt>파라미터</dt><dd className="mono">{m.scenario.parameter}={m.scenario.parameter_value}</dd>
+            <dt>seed</dt><dd className="mono">SIL {m.seed} · 로컬 {m.local_seed}</dd>
+            <dt>시뮬레이터</dt><dd>{shortSim(m.simulator)} <span className="faint">({m.backend})</span></dd>
+          </dl>
+        </section>
+        <section className="s-card">
+          <h2>차량</h2>
+          <dl className="s-dl">
+            <dt>크기</dt><dd className="mono">{m.vehicle.length_m} × {m.vehicle.width_m} m</dd>
+            <dt>속도</dt><dd className="mono">{+m.vehicle.ego_speed_mps.toFixed(1)} m/s ({Math.round(m.vehicle.ego_speed_mps * 3.6)} km/h)</dd>
+            {m.vehicle.mass_kg != null && <><dt>질량</dt><dd className="mono">{m.vehicle.mass_kg} kg</dd></>}
+          </dl>
+        </section>
+        <section className="s-card">
+          <h2>버전</h2>
+          <dl className="s-dl">
+            <dt>스택</dt><dd className="mono">{m.code_versions.stack}</dd>
+            <dt>fidelity</dt><dd className="mono">{m.code_versions.fidelity_revision}</dd>
+            <dt>변환기</dt><dd className="mono">{m.code_versions.converter}</dd>
+            <dt>형식</dt><dd className="mono">{m.schema_version} · {m.code_versions.telemetry}</dd>
+          </dl>
+        </section>
+      </div>
     </div>
   );
 }

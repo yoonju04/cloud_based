@@ -3,11 +3,11 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Shell } from "../../components/Shell";
-import { LAYER, call, caseName, formatTime, stage, type CapsuleSummary } from "../../lib/handoff";
+import { call, caseName, formatTime, kpiText, turnLabel, type CapsuleSummary } from "../../lib/handoff";
 
 export default function InboxPage() {
   return (
-    <Shell role="dev" crumbs={<>Projects / NewEra-ADS / <b>Failure handoff</b></>}>
+    <Shell role="dev" crumbs={<>Projects / NewEra-ADS / <b>개발팀 작업함</b></>}>
       {() => <Inbox />}
     </Shell>
   );
@@ -25,37 +25,38 @@ function Inbox() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // A case reaches the developer once the investigation is stored.
-  const mine = (capsules ?? []).filter((c) => c.status === "diagnosed");
-  const count = (label: string) => mine.filter((c) => stage(c).label === label).length;
+  const all = [...(capsules ?? [])].filter((c) => c.status === "diagnosed")
+    .sort((a, b) => Number(b.stage?.turn === "dev") - Number(a.stage?.turn === "dev"));
+  const count = (f: (c: CapsuleSummary) => boolean) => all.filter(f).length;
 
   return (
     <>
-      <h1>Failure handoff</h1>
+      <h1>개발팀 작업함</h1>
       <p className="muted" style={{ margin: "4px 0 18px" }}>
-        테스트팀 조사 에이전트가 넘긴 실패예요. 결론은 실험 결과로만 정해지고, 근본 원인은 개발자가 정해요.
+        클라우드 SIL에서 실패한 케이스예요. 시뮬레이션과 AI 분석을 보고 코드를 고쳐 새 버전을 보내면 테스트팀이 다시 돌려요.
       </p>
       <div className="s-kpis">
-        <div className="s-kpi"><p>승인할 재실행</p><b>{count("개발팀 승인 대기")}</b></div>
-        <div className="s-kpi"><p>테스트팀 재실행 중</p><b>{count("테스트팀 재실행 중")}</b></div>
-        <div className="s-kpi"><p>결론 남</p><b>{count("결론 남")}</b></div>
+        <div className="s-kpi"><p>내 차례 (고칠 케이스)</p><b>{count((c) => c.stage?.turn === "dev")}</b></div>
+        <div className="s-kpi"><p>테스트팀 재실행 대기</p><b>{count((c) => c.stage?.turn === "test")}</b></div>
+        <div className="s-kpi"><p>통과</p><b>{count((c) => c.stage?.state === "passed")}</b></div>
       </div>
       {error && <p className="s-error">{error}</p>}
       <div className="s-card flush">
         <table className="s-table">
           <thead>
-            <tr><th>시나리오</th><th>실험 결론</th><th>조사 에이전트 추측</th><th>상태</th><th>받은 시각</th></tr>
+            <tr><th>시나리오</th><th>단계</th><th>차례</th><th>버전</th><th>AI가 짚은 고칠 곳</th><th>받은 시각</th></tr>
           </thead>
           <tbody>
-            {capsules && mine.length === 0 && <tr><td colSpan={5} className="s-empty">인계된 실패가 오면 여기에 쌓여요</td></tr>}
-            {mine.map((c) => {
-              const s = stage(c);
+            {capsules && all.length === 0 && <tr><td colSpan={6} className="s-empty">테스트팀이 실패를 보내면 여기에 쌓여요</td></tr>}
+            {all.map((c) => {
+              const turn = turnLabel(c.stage?.turn, "dev");
               return (
-                <tr key={c.capsule_key} className="link" onClick={() => router.push(`/cases/${c.capsule_key}`)}>
-                  <td><div>{c.title}</div><div className="faint mono">{caseName(c)}</div></td>
-                  <td>{LAYER[c.primary_layer.experiments] ?? "-"}</td>
-                  <td className="muted">{LAYER[c.primary_layer.agent] ?? "-"}</td>
-                  <td><span className={`s-pill ${s.tone}`}>{s.label}</span></td>
+                <tr key={c.capsule_key} className="link" onClick={() => router.push("/cases/" + c.capsule_key)}>
+                  <td><div>{c.title}</div><div className="faint mono">{caseName(c)}</div><div className="faint">SIL {kpiText(c.kpi?.sil)}</div></td>
+                  <td><span className={"s-pill " + (c.stage?.tone ?? "neutral")}>{c.stage ? (c.stage.index + 1) + ". " + c.stage.label : c.status}</span></td>
+                  <td>{turn ? <span className={"s-pill " + (turn === "내 차례" ? "accent" : "neutral")}>{turn}</span> : <span className="faint">-</span>}</td>
+                  <td className="mono">{c.version ?? "-"}</td>
+                  <td className="muted" style={{ maxWidth: 340 }}>{c.headline ?? "-"}</td>
                   <td className="faint">{formatTime(c.created_at)}</td>
                 </tr>
               );

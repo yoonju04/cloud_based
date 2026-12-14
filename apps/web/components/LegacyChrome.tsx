@@ -1,21 +1,22 @@
-import type { ReactNode } from "react";
-import Link from "next/link";
+"use client";
 
-// The earlier capsule screens, which talk to backend/ (port 8000) through /api.
+import type { ReactNode } from "react";
+import { usePathname } from "next/navigation";
+import { AccountContext } from "../lib/account";
+import { Shell } from "./Shell";
+
+// The v1 capsule screens (윤주's first version), which talk to backend/ (port 8000) through /api.
+// Their content is unchanged; they sit in the SIMPHERA shell and each team sees its own actions.
 export function LegacyChrome({ children }: { children: ReactNode }) {
+  const path = usePathname();
+  const page = path.startsWith("/latency") ? "Latency" : path.startsWith("/capsules") ? "Capsule" : "Inbox";
   return (
-    <>
-      <header className="topbar">
-        <Link className="brand" href="/legacy"><span className="logo" />Capsule</Link>
-        <span className="crumb-sep">/</span>
-        <span className="mono muted">aeb</span>
-        <nav>
-          <Link href="/legacy">Inbox</Link>
-          <Link href="/latency">Latency</Link>
-        </nav>
-        <span className="who mono">dev.planner</span>
-      </header>
-      <main className="page">{children}</main>
-    </>
+    <Shell crumbs={<>Projects / NewEra-ADS / Capsule v1 / <b>{page}</b></>}>
+      {(account) => (
+        <AccountContext.Provider value={account}>
+          <div className="s-v1">{children}</div>
+        </AccountContext.Provider>
+      )}
+    </Shell>
   );
 }

@@ -6,4 +6,5 @@
 !sil-failure-platform/fidelity
 !sil-failure-platform/autonomy
 !sil-failure-platform/adapters
+!sil-failure-platform/scenarios
 **/__pycache__

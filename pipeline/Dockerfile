@@ -13,7 +13,8 @@ RUN python -c "import zipfile; zipfile.ZipFile('/tmp/esmini.zip').extractall('/t
 FROM python:3.12-slim
 # Headless rendering on CPU: Xvfb + Mesa (llvmpipe), ffmpeg for H.264, a font for the overlay.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      xvfb xauth libgl1 libgl1-mesa-dri libglu1-mesa libgomp1 ffmpeg fonts-dejavu-core \
+      xvfb xauth libgl1 libgl1-mesa-dri libglu1-mesa libgomp1 libxinerama1 libxrandr2 libfontconfig1 \
+      ffmpeg fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY pipeline/requirements.txt .
@@ -22,6 +23,8 @@ COPY --from=esmini /opt/esmini /opt/esmini
 COPY sil-failure-platform/fidelity ./sil-failure-platform/fidelity
 COPY sil-failure-platform/autonomy ./sil-failure-platform/autonomy
 COPY sil-failure-platform/adapters ./sil-failure-platform/adapters
+# OpenDRIVE roads the esmini runs (and the videos) use.
+COPY sil-failure-platform/scenarios ./sil-failure-platform/scenarios
 COPY pipeline/handoff ./handoff
 COPY pipeline/schema ./schema
 # fixtures/videos: the CARLA runner's first recordings, seeded into an empty video store.

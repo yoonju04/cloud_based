@@ -52,9 +52,21 @@ def only_sil_fails(result: PairedResult) -> bool:
     return result.local.verdict == "PASS" and result.sil.verdict == "FAIL"
 
 
+class SimulatorMissing(RuntimeError):
+    pass
+
+
 def default_backend() -> str:
+    """esmini, the developer's simulator. The Python world is used only when
+    HANDOFF_SIM_BACKEND=python says so (tests, the Docker demo): falling back to it
+    quietly would change the experiments without anyone seeing it."""
     chosen = os.environ.get("HANDOFF_SIM_BACKEND")
-    return chosen or ("esmini" if Path(os.environ.get("ESMINI_LIB_PATH") or "missing").is_file() else "python")
+    if chosen:
+        return chosen
+    if Path(os.environ.get("ESMINI_LIB_PATH") or "missing").is_file():
+        return "esmini"
+    raise SimulatorMissing("esmini not found: set ESMINI_LIB_PATH to esminiLib.dll (or libesminiLib.so), "
+                           "or HANDOFF_SIM_BACKEND=python to use the Python world on purpose")
 
 
 def sil_record(capsule: Capsule) -> dict:

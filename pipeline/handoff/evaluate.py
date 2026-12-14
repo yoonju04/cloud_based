@@ -83,6 +83,8 @@ def evaluate(root: Path, provider=None, *, repeat: int = 1) -> dict:
         "policy_denials": sum(row["policy_denials"] for row in rows),
         "rejections": sum(row["usage"]["rejections"] for row in rows),
         "tokens": sum(row["usage"]["tokens"] for row in rows),
+        "input_tokens": sum(row["usage"].get("input_tokens", 0) for row in rows),
+        "output_tokens": sum(row["usage"].get("output_tokens", 0) for row in rows),
         "seconds": round(sum(row["usage"]["seconds"] for row in rows), 1),
         "rows": rows,
     }
@@ -104,7 +106,7 @@ def format_report(report: dict) -> str:
         f"tool calls          {report['tool_calls']}",
         f"policy denials      {report['policy_denials']}",
         f"replies sent back   {report['rejections']}",
-        f"tokens              {report['tokens']}",
+        f"tokens              {report['tokens']} (in {report['input_tokens']}, out {report['output_tokens']})",
         f"seconds             {report['seconds']}",
         "",
         f"{'capsule':<42} {'label':<11} {'rules':<11} {'experiments':<11} {'agent':<11} {'tools':>5} {'denials':>7} {'back':>4}",

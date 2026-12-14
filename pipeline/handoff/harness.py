@@ -29,7 +29,7 @@ from pydantic import ValidationError
 
 from handoff.audit import AuditLog, MemoryAudit
 from handoff.evidence import FUNCTIONS, TOOL_SCHEMAS
-from handoff.llm import LLMProvider, LLMResult
+from handoff.llm import LLMProvider, LLMResult, ProviderError
 from handoff.models import Capsule, Diagnosis, Investigation
 from handoff.policy import EXPERIMENT_SCHEMAS, PolicyBroker
 from handoff.reproduction import EXPERIMENTS, HERE, Experiments
@@ -128,6 +128,7 @@ class _Loop:
         self.started = now()
         self.task_id = "task_" + uuid.uuid4().hex[:12]
         self.turns = self.calls = self.tokens = self.rejections = 0
+        self.input_tokens = self.output_tokens = 0
         self.evidence: list[dict] = []  # results of allowed tool calls, in order
         self.ran: set[str] = set()
         self.investigation: dict | None = None
@@ -146,7 +147,7 @@ class _Loop:
 
     def usage(self) -> dict:
         return {"model": getattr(self.provider, "name", type(self.provider).__name__), "prompt_version": PROMPT_VERSION, "turns": self.turns,
-                "tool_calls": self.calls, "tokens": self.tokens, "rejections": self.rejections, "seconds": round(self.now() - self.started, 1)}
+                "tool_calls": self.calls, "tokens": self.tokens, "input_tokens": self.input_tokens, "output_tokens": self.output_tokens, "rejections": self.rejections, "seconds": round(self.now() - self.started, 1)}
 
     def run(self) -> Diagnosis:
         found = self._reply("sender", self._check_sender)
@@ -244,7 +245,13 @@ class _Loop:
             try:
                 result = self.provider.complete(messages, tools, timeout_s=left)
                 self.tokens += result.tokens
+                self.input_tokens += result.input_tokens
+                self.output_tokens += result.output_tokens
                 return result
+            except ProviderError as exc:
+                error = str(exc)
+                if not exc.retryable:
+                    break
             except urllib.error.HTTPError as exc:
                 error = f"HTTP {exc.code}"
                 if exc.code != 429 and exc.code < 500:

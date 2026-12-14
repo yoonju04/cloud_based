@@ -120,7 +120,7 @@ python -m handoff.cli handoff <capsule_key>                        # print the p
 
 The case is kept in `var/` (`HANDOFF_VAR_DIR`). `--provider openai --model <id>` uses a real model. A SIL record without a local run gets one from the developer's own simulator. On the API the same steps are `GET /v1/capsules/{key}/handoff`, `POST .../sil-simulator/decision` (`{"approved": true, "by": "name"}`), and `POST .../sil-simulator/result`. The approval is recorded with the name that was given; there is no login yet.
 
-The experiments run on esmini when `ESMINI_LIB_PATH` names the library, otherwise in the Python world of `fidelity`. `HANDOFF_SIM_BACKEND` chooses one. The container image has no esmini. CARLA is never needed on the laptop.
+The experiments run on esmini, found through `ESMINI_LIB_PATH`. Without it `serve`, `investigate`, and `eval` stop with an error instead of switching quietly; `HANDOFF_SIM_BACKEND=python` picks the Python world of `fidelity` on purpose (the unit tests and the container do this, since the image has no esmini). CARLA is never needed on the laptop.
 
 ## Tests, without Docker
 
@@ -205,6 +205,8 @@ Tool definitions are MCP-style (`name`, `description`, `inputSchema`) in `TOOL_S
 
 The rules alone agree with the experiments on 15 of the 18 captures.
 
+A rerun of gpt-5.4 on the 7 fixtures x 3 on 2026-12-13 gave the same 18/21 and 21/21 with no run lacking an answer, and used 210,199 input and 21,292 output tokens: about 10,000 in and 1,000 out per capsule. Input dominates because every turn sends the conversation and the tool results again. These counts are the baseline for comparing Bedrock models by cost.
+
 The prompt was written while looking at the 7 fixtures. The 18 captures (not in this repository) were not used for that, but they are the same two scenarios with other distances and seeds. They are scored against our own experiments, so the last column shows how well a model reads the experiments, not whether these are right. The models' answers do not change the stored conclusion.
 
 ### Switching the provider
@@ -218,9 +220,17 @@ The prompt was written while looking at the 7 fixtures. The 18 captures (not in 
 | `openai` | `OPENAI_API_KEY`, optional `OPENAI_BASE_URL`, `OPENAI_MODEL` | Chat Completions |
 
 ```bash
-HANDOFF_LLM_PROVIDER=bedrock BEDROCK_MODEL_ID=anthropic.claude-3-5-sonnet-20241022-v2:0 AWS_REGION=us-east-1 \
+HANDOFF_LLM_PROVIDER=bedrock BEDROCK_MODEL_ID=global.anthropic.claude-opus-5-5 AWS_REGION=us-east-2 \
   python -m handoff.cli eval fixtures/capsules --provider bedrock
 ```
+
+Notes on Bedrock, checked 2026-12-12 in `us-east-2`:
+
+- Current Claude and OpenAI models are called through an inference profile, not the bare model id. `global.` lets Bedrock pick the region and is billed at the base price; `us.` keeps processing inside the United States and the console lists it about 10% higher. Changing the prefix is the only change.
+- Each model needs its Marketplace agreement accepted once per account (`aws bedrock create-foundation-model-agreement`). Claude models older than Opus 4.7 also need the Anthropic use case form (`aws bedrock put-use-case-for-model-access`).
+- The request sends no `temperature` (current Claude models refuse a non-default one) and `maxTokens` 16000, because their thinking counts against the cap.
+- A Bedrock error is stored with its code and message, for example `model call failed: Bedrock AccessDeniedException: ...`. Errors that cannot succeed on a second try (access, validation, unknown model) are not retried; throttling and timeouts are tried three times.
+- The eval prints input and output tokens separately, so the cost per capsule can be computed from the price list.
 
 The system prompts in `harness.py` tell a real model to return the same envelopes and to cite only `evidence_id`s from tool results. The eval report is how you see whether that model matches the labels. The mock matching the rules is expected: it is the script, not a measured lift.
 
@@ -258,4 +268,4 @@ On Postgres, `init_db` enables and forces RLS on `capsules`, `diagnoses`, `hypot
 - Tier-2 Batch re-simulation.
 - Dashboard.
 - Commit audit rows for a failed attempt that rolls back the diagnosis transaction. Tool-call rows are committed on their own; orchestrator steps inside a failed transaction are not.
-- Bedrock has not been called.
+- No Bedrock call has succeeded yet. The account used on 2026-12-12 has the agreements and the use case form in place, but Claude Sonnet 4.6 is throttled at its first call and the newer Claude and OpenAI models answer `not available for this account`. A quota increase and a support case are open. Until then the real-model runs use the OpenAI adapter.

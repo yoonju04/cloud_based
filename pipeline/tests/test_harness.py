@@ -1,4 +1,5 @@
 import json
+import os
 import urllib.error
 from pathlib import Path
 
@@ -9,9 +10,9 @@ from handoff.api import create_app
 from handoff.cli import main
 from handoff.convert import capsule_from_sil_run, load_capsule_dir
 from handoff.harness import AgentLimitError, Limits, is_known, run_agents
-from handoff.llm import LLMResult, MockProvider, bedrock_converse_kwargs
+from handoff.llm import BedrockProvider, LLMResult, MockProvider, bedrock_converse_kwargs
 from handoff.policy import PolicyBroker
-from handoff.reproduction import Experiments, conclude, default_backend, judge
+from handoff.reproduction import Experiments, SimulatorMissing, conclude, default_backend, judge
 from handoff.resources import Settings, build_services
 from handoff.rules import diagnose_capsule
 from handoff.workflow import process_one, submit
@@ -191,6 +192,28 @@ def test_a_busy_model_is_called_again_and_a_refused_key_is_not():
     assert refused.calls == 1
 
 
+def test_bedrock_says_why_it_failed_and_does_not_retry_a_denied_model():
+    from botocore.exceptions import ClientError
+
+    class FakeClient:
+        def __init__(self, code):
+            self.code, self.calls = code, 0
+
+        def converse(self, **kwargs):
+            self.calls += 1
+            assert "temperature" not in kwargs["inferenceConfig"]
+            raise ClientError({"Error": {"Code": self.code, "Message": "model is not available"}}, "Converse")
+
+    capsule = load_capsule_dir(CUT_IN)
+    for code, calls in (("AccessDeniedException", 1), ("ThrottlingException", 3)):
+        provider = BedrockProvider("us.anthropic.test", "us-east-2")
+        client = FakeClient(code)
+        provider._client = lambda timeout_s, client=client: client
+        with pytest.raises(AgentLimitError, match=f"Bedrock {code}: model is not available"):
+            run_agents(capsule, provider, wait=lambda s: None)
+        assert client.calls == calls
+
+
 def test_numbers_may_be_rounded_but_not_invented():
     assert is_known("3.4", {"3.351"}) and is_known("3", {"9.9"})
     assert not is_known("3.5", {"3.351"}) and not is_known("12", {"9.9"})
@@ -230,11 +253,21 @@ def test_a_car_seen_early_and_then_hidden_is_a_perception_case():
     assert diagnose_capsule(load_capsule_dir(CARLA_HIDDEN)).primary_layer == "perception"
 
 
+def test_without_esmini_the_experiments_stop_instead_of_switching_quietly(monkeypatch):
+    monkeypatch.delenv("HANDOFF_SIM_BACKEND")
+    monkeypatch.setenv("ESMINI_LIB_PATH", "missing.dll")
+    with pytest.raises(SimulatorMissing, match="HANDOFF_SIM_BACKEND=python"):
+        Experiments(load_capsule_dir(CUT_IN))
+    monkeypatch.setenv("HANDOFF_SIM_BACKEND", "python")
+    assert default_backend() == "python"
+
+
 @pytest.mark.parametrize("folder", sorted((FIXTURES / "carla").iterdir()), ids=lambda f: f.name)
 def test_a_carla_failure_is_reproduced_on_esmini(folder, monkeypatch):
     monkeypatch.delenv("HANDOFF_SIM_BACKEND")
-    if default_backend() != "esmini":
+    if not Path(os.environ.get("ESMINI_LIB_PATH") or "missing").is_file():
         pytest.skip("needs ESMINI_LIB_PATH")
+    assert default_backend() == "esmini"
     capsule = load_capsule_dir(folder)
     found = Experiments(capsule).finish()
     assert found["reproduce"]["status"] == "supported"

@@ -61,6 +61,43 @@ resource "aws_ecs_task_definition" "slicer" {
   }])
 }
 
+# The agents may call only the models below, and only to run them (Converse
+# is the InvokeModel action). A global inference profile can run the model in
+# any region, so the foundation-model ARN has a wildcard region.
+variable "bedrock_models" {
+  type    = list(string)
+  default = ["anthropic.claude-opus-5-5", "anthropic.claude-sonnet-5-5"]
+}
+
+variable "inference_profile_prefix" {
+  type        = string
+  default     = "global"
+  description = "global (base price) or us (processing kept in the US, about 10% more)"
+}
+
+variable "account_id" {
+  type        = string
+  default     = "000000000000"
+  description = "the account that runs the agents; the stub provider cannot look it up"
+}
+
+resource "aws_iam_role_policy" "bedrock_invoke" {
+  name = "${var.name}-bedrock-invoke"
+  role = aws_iam_role.task.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid    = "InvokeApprovedModels"
+      Effect = "Allow"
+      Action = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+      Resource = concat(
+        [for m in var.bedrock_models : "arn:aws:bedrock:${var.region}:${var.account_id}:inference-profile/${var.inference_profile_prefix}.${m}"],
+        [for m in var.bedrock_models : "arn:aws:bedrock:*::foundation-model/${m}"],
+      )
+    }]
+  })
+}
+
 output "cluster_name" {
   value = aws_ecs_cluster.agentic.name
 }

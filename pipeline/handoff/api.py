@@ -105,6 +105,24 @@ def create_app(services: Services) -> FastAPI:
     def health() -> dict:
         return {"ok": True, "llm": services.settings.llm_provider}
 
+    # ---------------------------------------------------------------- Simulator Adapter Layer (read-only)
+
+    @app.get("/v1/simulators")
+    def simulators(x_tenant: str | None = Header(default=None)) -> dict:
+        """The adapter registry: layers, each simulator's status and interface mapping, live status of the connected ones."""
+        from handoff.simadapters import registry
+
+        return registry.describe(services, x_tenant or services.settings.tenant)
+
+    @app.get("/v1/simulators/{simulator_id}")
+    def simulator(simulator_id: str, x_tenant: str | None = Header(default=None)) -> dict:
+        from handoff.simadapters import registry
+
+        try:
+            return registry.get(simulator_id).card(services, x_tenant or services.settings.tenant)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="등록되지 않은 시뮬레이터예요") from exc
+
     @app.post("/v1/capsules")
     def ingest(body: IngestBody, x_tenant: str | None = Header(default=None)):
         tenant = x_tenant or body.manifest.tenant_id

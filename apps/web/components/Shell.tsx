@@ -55,6 +55,7 @@ export function Shell({ role, crumbs, children, wide }: Props) {
         <span className="s-item off" title="SUTs">{item("⚙", "SUTs")}</span>
         <div className="s-group">Simulate</div>
         <span className="s-item off" title="Simulations">{item("▷", "Simulations")}</span>
+        <Link className={`s-item${on("/adapters")}`} href="/adapters" title="시뮬레이터 어댑터">{item("⇵", "시뮬레이터 어댑터")}</Link>
         <div className="s-group">Validate</div>
         <span className="s-item off" title="Suites">{item("▭", "Suites")}</span>
         {account.role === "test"

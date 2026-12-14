@@ -110,6 +110,25 @@ export type Hypothesis = { layer: Layer; claim: string; evidence_ids: string[]; 
 export type DiagnosisView = { primary_layer: Layer; summary: string; hypotheses: Hypothesis[]; meta: Record<string, unknown> };
 export type Experiment = { claim: string; status: string; evidence: Record<string, unknown> | null; decided_by: string | null };
 
+/** Which simulator adapter produced a run (pipeline/handoff/simadapters). recorded=false: read off the run's simulator label (older capsules). */
+export type AdapterStamp = { simulator_id: string; adapter: string; adapter_version: string; simulator_label: string; canonical_schema: string; recorded?: boolean };
+
+export type SimulatorCard = {
+  id: string; name: string; adapter_version: string; status: "poc_connected" | "internal" | "integration_candidate"; status_label: string; connected: boolean;
+  role: string; interface: string;
+  capabilities: { scenario_formats: string[]; execution: ("sync" | "queue")[]; can_stop: boolean; telemetry: string; video: string; conditions: string[]; sensors: string };
+  mapping: { adapter: string; does?: string; code?: string; reference?: string; status?: string }[];
+  references: { title: string; url: string }[]; notes: string[]; adapters: Record<string, string>; signal_map: Record<string, string>;
+  live: { ok: boolean; label: string; [k: string]: unknown } | null;
+};
+
+export type AdapterRegistry = {
+  layers: { id: string; title: string; note: string; items?: { id: string; name: string; does: string }[] }[];
+  simulators: SimulatorCard[]; internal: SimulatorCard[];
+  canonical: { schema_version: string; signals: { name: string; unit: string; column: string; description: string }[]; metrics: Record<string, string> };
+  doc: string;
+};
+
 export type CapsuleView = {
   capsule_key: string;
   status: string;
@@ -119,6 +138,7 @@ export type CapsuleView = {
   parameter_value: number;
   seed: number;
   backend: string;
+  adapters?: { local: AdapterStamp | null; sil: AdapterStamp | null };
   result: { local: RunResult; sil: RunResult };
   investigation: {
     summary: string;

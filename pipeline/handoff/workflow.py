@@ -29,6 +29,7 @@ from handoff.rules import diagnose_capsule
 from handoff.db import CapsuleRecord, CaseFlowRecord, DiagnosisRecord, ExperimentRecord, HypothesisRecord
 from handoff import a2a, codeflow, render, videos as video_index
 from handoff.upload import UploadError, analyse_upload
+from handoff.simadapters.registry import provenance as simadapters_provenance
 
 MAX_ATTEMPTS = 3
 
@@ -814,6 +815,7 @@ def _view(session, row: CapsuleRecord) -> dict:
         "parameter_value": row.parameter_value,
         "seed": row.seed,
         "backend": row.backend,
+        "adapters": simadapters_provenance(row.manifest, row.result),
         "result": row.result,
         "investigation": body.get("agent", {}).get("meta", {}).get("investigation"),
         "diagnoses": body,

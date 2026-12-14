@@ -15,7 +15,7 @@ import { HOME, type Account } from "../../../lib/account";
 import { downloadText, downloadZip } from "../../../lib/download";
 import {
   call, caseName, formatTime, kpiText, shortSim, turnLabel,
-  type Analysis, type AuditEntry, type CapsuleView, type CarlaCheck, type CaseVideos, type Flow, type Kpi, type ReplayRun, type Suggestion,
+  type AdapterStamp, type Analysis, type AuditEntry, type CapsuleView, type CarlaCheck, type CaseVideos, type Flow, type Kpi, type ReplayRun, type Suggestion,
   type UploadResult, type VersionVideos,
 } from "../../../lib/handoff";
 
@@ -245,6 +245,28 @@ function StatusBanner({ view, vids }: { view: CapsuleView; vids: CaseVideos | nu
   return null;
 }
 
+const ADAPTER_NAME: Record<string, string> = { carla: "CARLA", esmini: "esmini", python: "Python 월드", veos: "VEOS", simphera: "SIMPHERA" };
+
+/** Which simulator adapter produced each side of this case (GET /v1/capsules/{key} → adapters). */
+function AdapterCard({ view }: { view: CapsuleView }) {
+  const a = view.adapters;
+  if (!a) return null;
+  const row = (label: string, s: AdapterStamp | null) => (
+    <><dt>{label}</dt><dd>{s ? <>{ADAPTER_NAME[s.simulator_id] ?? s.simulator_id} 어댑터 <span className="mono faint">v{s.adapter_version}</span>
+      <div className="faint">{s.recorded ? "캡슐에 기록됨" : "실행 기록의 시뮬레이터 이름으로 확인"} · <span className="mono">{s.simulator_label}</span></div></> : <span className="faint">알 수 없음</span>}</dd></>
+  );
+  return (
+    <section className="s-card" data-testid="case-adapter">
+      <h2>시뮬레이터 어댑터</h2>
+      <dl className="s-dl">
+        {row("로컬", a.local)}
+        {row("SIL", a.sil)}
+      </dl>
+      <div style={{ marginTop: 8 }}><Link className="faint" href="/adapters">어댑터 레이어 보기 →</Link></div>
+    </section>
+  );
+}
+
 function Overview({ view, vids }: { view: CapsuleView; vids: CaseVideos | null }) {
   const flow = view.flow;
   const r = view.result;
@@ -270,6 +292,7 @@ function Overview({ view, vids }: { view: CapsuleView; vids: CaseVideos | null }
             ]} compact />
           </section>
           {flow && <Conditions flow={flow} />}
+          <AdapterCard view={view} />
           {p && (
             <section className="s-card">
               <h2>패키지</h2>
@@ -1119,6 +1142,7 @@ function CapsuleTab({ view }: { view: CapsuleView }) {
             <dt>시뮬레이터</dt><dd>{shortSim(m.simulator)} <span className="faint">({m.backend})</span></dd>
           </dl>
         </section>
+        <AdapterCard view={view} />
         <section className="s-card">
           <h2>차량</h2>
           <dl className="s-dl">

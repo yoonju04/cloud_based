@@ -123,6 +123,12 @@ def _entry(row) -> dict:
     return {**row.meta, "id": row.id, "url": f"/v1/videos/{row.id}"}
 
 
+def _adapter_stamp(simulator: str) -> dict | None:
+    from handoff.simadapters.registry import stamp
+
+    return stamp(simulator)
+
+
 def save(services, tenant: str, *, mp4: bytes, meta: dict, run: dict | None, source: str, capsule_key: str | None = None,
          version: str | None = None, vid: str | None = None) -> dict:
     """Upload one recording and index it. meta: frames.json of the recording (scenario, value, seed, level, simulator, code_sha, t0, fps, ...)."""
@@ -154,6 +160,7 @@ def save(services, tenant: str, *, mp4: bytes, meta: dict, run: dict | None, sou
         "duration_s": meta.get("duration_s") or round(len(frames) / meta["fps"], 3), "bytes": len(mp4),
         "source": source, "source_label": SOURCES[source], "seeded": bool(meta.get("seeded")), "how": meta.get("how") or HOW[source],
         "capsule_key": capsule_key, "version": version, "object_key": prefix + "/video.mp4", "recorded_at": meta.get("recorded_at") or now(),
+        "adapter": _adapter_stamp(meta["simulator"]),
     }
     store.put_bytes(prefix + "/video.mp4", mp4, "video/mp4")
     store.put_bytes(prefix + "/frames.json", json.dumps(meta).encode(), "application/json")

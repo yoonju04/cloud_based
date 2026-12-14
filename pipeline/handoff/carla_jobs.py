@@ -318,7 +318,10 @@ def complete(services, tenant: str, job_id: str, runner_id: str, run: dict) -> d
         video = videos.save(services, tenant, mp4=mp4, meta=meta, run=run, source="carla_runner",
                             capsule_key=job["capsule_key"], version=job["version"])
     services.objects.put_bytes(f"{tenant}/carla_jobs/{job_id}/run.json", json.dumps(run).encode(), "application/json")
-    result = summarize(run)
+    from handoff.simadapters import registry
+
+    carla = registry.get("carla")
+    result = carla.result.summarize(run)  # = summarize(run), the job panel's numbers unchanged
     lines = analysis(job, run, result)
     session = _session(services, tenant)
     try:
@@ -326,7 +329,8 @@ def complete(services, tenant: str, job_id: str, runner_id: str, run: dict) -> d
         data = dict(row.data or {})
         data.update(result=result, analysis=lines, video={k: video.get(k) for k in ("id", "url", "simulator_label", "duration_s", "bytes", "object_key", "t0")},
                     wall_s=(run.get("recording") or {}).get("wall_s"), server_version=(run.get("recording") or {}).get("server_version"),
-                    town=(run.get("recording") or {}).get("town"), case_note=case_note)
+                    town=(run.get("recording") or {}).get("town"), case_note=case_note,
+                    adapter=carla.stamp(str(run.get("simulator") or "")).model_dump())
         row.data = data
         row.state, row.progress, row.finished_at, row.updated_at = "done", 1.0, _now(), _now()
         row.message = (f"완료: FAIL · {result['contact_s']}초 충돌" if result["verdict"] == "FAIL" else f"완료: PASS · 최소 간격 {result['min_gap_m']} m")
@@ -418,7 +422,7 @@ def view(row: CarlaJobRecord) -> dict:
             "predicted": d.get("predicted"), "baseline": d.get("baseline", not d.get("overrides")), "result": d.get("result"),
             "analysis": d.get("analysis") or [], "video": d.get("video"), "log": d.get("log") or [], "case_key": d.get("case_key"),
             "case_note": d.get("case_note"), "wall_s": d.get("wall_s"), "server_version": d.get("server_version"), "town": d.get("town"),
-            "overrides": d.get("overrides") or {}}
+            "overrides": d.get("overrides") or {}, "adapter": d.get("adapter")}
 
 
 def status(services, tenant: str, *, capsule_key: str | None = None, limit: int = 12) -> dict:

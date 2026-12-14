@@ -287,11 +287,19 @@ def _build(local: dict, sil: dict, *, revision: str, tenant_id: str) -> Capsule:
             converter=CONVERTER,
         ),
         sources={"local": _rel(local["path"]), "sil": _rel(sil["path"])},
+        adapters=_adapters(local["data"], sil["data"]),
     )
     key = capsule_identity(manifest, result)
     manifest.capsule_key = key
     manifest.idempotency_key = key
     return Capsule(manifest=manifest, result=result, local_ticks=local_ticks, sil_ticks=sil_ticks)
+
+
+def _adapters(local: dict, sil: dict) -> dict:
+    """Which simulator adapter produced each side (handoff.simadapters registry, by the run's simulator label)."""
+    from handoff.simadapters.registry import manifest_stamps
+
+    return manifest_stamps(local.get("simulator"), sil.get("simulator"))
 
 
 def _side(mode: str, data: dict) -> SideResult:

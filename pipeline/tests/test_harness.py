@@ -257,9 +257,26 @@ def test_without_esmini_the_experiments_stop_instead_of_switching_quietly(monkey
     monkeypatch.delenv("HANDOFF_SIM_BACKEND")
     monkeypatch.setenv("ESMINI_LIB_PATH", "missing.dll")
     with pytest.raises(SimulatorMissing, match="HANDOFF_SIM_BACKEND=python"):
-        Experiments(load_capsule_dir(CUT_IN))
+        Experiments(load_capsule_dir(FIXTURES / "capsules_esmini" / "cut_in_gap_m_10_seed0"))
     monkeypatch.setenv("HANDOFF_SIM_BACKEND", "python")
     assert default_backend() == "python"
+
+
+def test_a_capsule_from_the_python_world_is_reproduced_there_even_with_esmini_set(monkeypatch):
+    monkeypatch.delenv("HANDOFF_SIM_BACKEND")
+    monkeypatch.setenv("ESMINI_LIB_PATH", "esminiLib.dll")  # in esmini the same conditions do not crash
+    assert Experiments(load_capsule_dir(CUT_IN)).backend == "python"
+
+
+@pytest.mark.parametrize("folder", sorted((FIXTURES / "capsules_esmini").iterdir()), ids=lambda f: f.name)
+def test_the_esmini_eval_set_reproduces_on_esmini(folder, monkeypatch):
+    monkeypatch.delenv("HANDOFF_SIM_BACKEND")
+    if not Path(os.environ.get("ESMINI_LIB_PATH") or "missing").is_file():
+        pytest.skip("needs ESMINI_LIB_PATH")
+    experiments = Experiments(load_capsule_dir(folder))
+    assert experiments.backend == "esmini"
+    found = experiments.finish()
+    assert not experiments.needed or found["reproduce"]["status"] == "supported"
 
 
 @pytest.mark.parametrize("folder", sorted((FIXTURES / "carla").iterdir()), ids=lambda f: f.name)

@@ -2,7 +2,7 @@
 
 One failure goes from ingest to a stored diagnosis on a laptop. Nothing here calls AWS. Each piece has the same job as one service on the reference-architecture slide, so a later swap is a change of adapter, not a change of the diagnosis code.
 
-The traces are real local-vs-SIL runs of `sil-failure-platform/fidelity` on the Python backend (no CARLA, no esmini). The fidelity package is not modified. Latency is not injected. A capsule is a handoff only when the same scenario, seed, and stack pass locally and collide in SIL, or the other way around is recorded honestly as `shared` / `none`.
+The traces are real local-vs-SIL runs of `sil-failure-platform/fidelity`: `fixtures/capsules_esmini/` on esmini (the eval set) and `fixtures/capsules/` on the Python backend (the unit tests, which run without esmini). The fidelity package is not modified. Latency is not injected. A capsule is a handoff only when the same scenario, seed, and stack pass locally and collide in SIL, or the other way around is recorded honestly as `shared` / `none`.
 
 ## Architecture
 
@@ -52,6 +52,7 @@ Regenerate capsules with:
 ```bash
 cd pipeline
 python -m handoff.cli convert fixtures/fidelity -o fixtures/capsules --revision <git sha>
+python -m handoff.cli convert fixtures/fidelity_esmini -o fixtures/capsules_esmini --revision <git sha>
 ```
 
 ## Run the demo
@@ -122,6 +123,8 @@ The case is kept in `var/` (`HANDOFF_VAR_DIR`). `--provider openai --model <id>`
 
 The experiments run on esmini, found through `ESMINI_LIB_PATH`. Without it `serve`, `investigate`, and `eval` stop with an error instead of switching quietly; `HANDOFF_SIM_BACKEND=python` picks the Python world of `fidelity` on purpose (the unit tests and the container do this, since the image has no esmini). CARLA is never needed on the laptop.
 
+A capsule is reproduced in the world it came from. A capsule recorded in the Python world runs its experiments there, even with `ESMINI_LIB_PATH` set: in esmini the same measured conditions are a different world and the crash does not come back, so every experiment would say `none`. A CARLA or esmini record runs on esmini. `fixtures/fidelity_esmini/ORIGIN.txt` says how the esmini set was made and why its labels are the Python set's.
+
 ## Tests, without Docker
 
 ```bash
@@ -130,10 +133,10 @@ python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 pytest -q
-python -m handoff.cli eval fixtures/capsules
+ESMINI_LIB_PATH=/path/to/esminiLib.dll python -m handoff.cli eval
 ```
 
-The eval command prints accuracy against `expected.json`, agreement with the rules and with the experiments, runs without an answer, replies sent back, tokens, and time. `--model` can be given several times and `--repeat 3` shows whether a model gives the same answer each time. A run without an answer is a miss. The mock scores 1.00 because it is the rules.
+`eval` reads `fixtures/capsules_esmini` unless another folder is given, so it needs esmini. The eval command prints accuracy against `expected.json`, agreement with the rules and with the experiments, runs without an answer, replies sent back, tokens, and time. `--model` can be given several times and `--repeat 3` shows whether a model gives the same answer each time. A run without an answer is a miss. The mock scores 1.00 because it is the rules.
 
 `fixtures/carla/` holds two CARLA 0.9.15 captures. Their labels come from the esmini experiments, so they say how well an agent reads the experiments, not whether the experiments are right.
 
@@ -205,7 +208,9 @@ Tool definitions are MCP-style (`name`, `description`, `inputSchema`) in `TOOL_S
 
 The rules alone agree with the experiments on 15 of the 18 captures.
 
-A rerun of gpt-5.4 on the 7 fixtures x 3 on 2026-12-13 gave the same 18/21 and 21/21 with no run lacking an answer, and used 210,199 input and 21,292 output tokens: about 10,000 in and 1,000 out per capsule. Input dominates because every turn sends the conversation and the tool results again. These counts are the baseline for comparing Bedrock models by cost.
+A rerun of gpt-5.4 on the 7 fixtures x 3 on 2026-12-13 gave the same 18/21 and 21/21 with no run lacking an answer, and used 210,199 input and 21,292 output tokens: about 10,000 in and 1,000 out per capsule. Input dominates because every turn sends the conversation and the tool results again. These counts are the baseline for comparing Bedrock models by cost. Those runs were on the Python set.
+
+On 2026-12-14 the first Bedrock model answered: Claude Haiku 4.5 (`us.anthropic.claude-haiku-4-5-20251001-v1:0`) on the esmini set, 7 x 1, gave 7/7 against the labels and 6/7 against the experiments (the miss is `cut_in_gap_m_14_seed1` again, where the experiments say perception and the label says control). It used 153,981 input and 17,748 output tokens in 184 s, about $0.27 at the `us.` price.
 
 The prompt was written while looking at the 7 fixtures. The 18 captures (not in this repository) were not used for that, but they are the same two scenarios with other distances and seeds. They are scored against our own experiments, so the last column shows how well a model reads the experiments, not whether these are right. The models' answers do not change the stored conclusion.
 
@@ -221,7 +226,7 @@ The prompt was written while looking at the 7 fixtures. The 18 captures (not in 
 
 ```bash
 HANDOFF_LLM_PROVIDER=bedrock BEDROCK_MODEL_ID=global.anthropic.claude-opus-5-5 AWS_REGION=us-east-2 \
-  python -m handoff.cli eval fixtures/capsules --provider bedrock
+  python -m handoff.cli eval --provider bedrock
 ```
 
 Notes on Bedrock, checked 2026-12-12 in `us-east-2`:
@@ -268,4 +273,4 @@ On Postgres, `init_db` enables and forces RLS on `capsules`, `diagnoses`, `hypot
 - Tier-2 Batch re-simulation.
 - Dashboard.
 - Commit audit rows for a failed attempt that rolls back the diagnosis transaction. Tool-call rows are committed on their own; orchestrator steps inside a failed transaction are not.
-- No Bedrock call has succeeded yet. The account used on 2026-12-12 has the agreements and the use case form in place, but Claude Sonnet 4.6 is throttled at its first call and the newer Claude and OpenAI models answer `not available for this account`. A quota increase and a support case are open. Until then the real-model runs use the OpenAI adapter.
+- On the account used since 2026-12-12 only Claude Haiku 4.5 answers (since 2026-12-14). Claude Fable 5.2, Opus 5.5, Sonnet 5.5, and Haiku 5.5 have their agreements and the use case form in place but answer `not available for this account`, and Claude Sonnet 4.6 is throttled. A support case is open. Until it is answered the comparison of Claude models cannot be run.

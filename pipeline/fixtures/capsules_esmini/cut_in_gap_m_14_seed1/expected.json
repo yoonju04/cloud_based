@@ -1,0 +1,4 @@
+{
+  "primary_layer": "control",
+  "rationale": "Local passes and SIL collides. Brake requests are 50 ms apart, but SIL deceleration starts a dead-time later. Detection of Other is not delayed."
+}

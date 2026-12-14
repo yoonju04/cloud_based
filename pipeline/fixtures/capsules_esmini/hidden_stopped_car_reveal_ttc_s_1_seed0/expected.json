@@ -1,0 +1,4 @@
+{
+  "primary_layer": "perception",
+  "rationale": "Same occlusion as the seed-1 pair. Line of sight, not the noise seed, hides the stopped car."
+}

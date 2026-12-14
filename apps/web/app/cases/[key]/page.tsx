@@ -131,6 +131,13 @@ function Case({ id, account }: { id: string; account: Account }) {
     } catch (e) { setActionError(e instanceof Error ? e.message : "재실행하지 못했어요"); } finally { setBusy(false); }
   }
 
+  // An agent button takes the user to a tab: bring the tabs into view, and move the panel out of the way where it covers the page.
+  function go(t: Tab) {
+    setTab(t);
+    if (window.innerWidth <= 1100) setAgent(false);
+    window.requestAnimationFrame(() => document.querySelector(".ct-tabs")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
+
   return (
     <div className="cs">
       <div className="cs-main">
@@ -191,10 +198,10 @@ function Case({ id, account }: { id: string; account: Account }) {
       <AgentChat caseKey={view.capsule_key} role={account.role} open={agent} onOpen={() => setAgent(true)} onClose={() => setAgent(false)}
         turnKey={view.stage.state + ":" + (flow?.current ?? "")}
         onAction={(act) => {
-          if (act === "apply") { setTab("code"); setApplyAsk((n) => n + 1); }
-          else if (act === "rerun") rerun();
-          else if (act === "code") setTab(account.role === "dev" ? "code" : "changes");
-          else if (act === "replay") setTab("replay");
+          if (act === "apply") { go("code"); setApplyAsk((n) => n + 1); }
+          else if (act === "rerun") { go(account.role === "test" ? "verify" : "rerun"); rerun(); }
+          else if (act === "code") go(account.role === "dev" ? "code" : "changes");
+          else if (act === "replay") go("replay");
         }} />
     </div>
   );

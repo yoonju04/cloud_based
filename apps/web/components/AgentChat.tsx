@@ -122,7 +122,7 @@ export function AgentChat({ caseKey, role, open, onOpen, onClose, onAction, turn
               <div className="agx-bubble agx-typing" aria-label="답하는 중"><i /><i /><i /></div>
             </div>
           )}
-          {error && <div className="agx-err">{error} <button className="s-btn ghost small" onClick={() => send(msgs)}>다시 시도</button></div>}
+          {error && <div className="agx-err" title={error}>답을 받지 못했어요 <button className="s-btn ghost small" onClick={() => send(msgs)}>다시 시도</button></div>}
           {!busy && msgs.length <= 1 && (
             <div className="agx-starters">
               {STARTERS[role].map((q) => <button key={q} className="agx-chip" onClick={() => submit(q)}>{q}</button>)}

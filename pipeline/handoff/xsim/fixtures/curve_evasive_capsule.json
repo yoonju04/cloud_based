@@ -1,0 +1,112 @@
+{
+ "scenario": "curve_evasive",
+ "value": 80.0,
+ "job_id": "carla-2026-12-14",
+ "carla": {
+  "verdict": "FAIL",
+  "contact_s": 7.55,
+  "fail_reason": "정지 차량과 충돌",
+  "min_gap_m": -0.2228,
+  "brake_request_s": null,
+  "simulator": "carla (Carla/Maps/Town04_Opt)",
+  "recording": {
+   "server_version": "0.9.16",
+   "town": "Carla/Maps/Town04_Opt",
+   "wall_s": 1.3,
+   "camera": {
+    "width": 960,
+    "height": 540,
+    "fov": 90,
+    "pose": "10 m behind, 5.5 m up, pitch -17, attached to the ego"
+   }
+  }
+ },
+ "derived_from": "this CARLA run (no hand-set values)",
+ "vehicle": {
+  "mass": 1696.0,
+  "iz": 2969.116191,
+  "a": 0.878607,
+  "b": 1.992539,
+  "length": 4.901683,
+  "width": 2.128324,
+  "c_front": 45460.041068,
+  "c_rear": 30559.249829,
+  "mu": 0.65,
+  "steer_gain": 0.5408,
+  "max_steer_rad": 1.22173,
+  "brake_dead_s": 0.0,
+  "brake_tau_s": 0.0,
+  "max_decel": 99.0,
+  "source": {
+   "carla_mass_kg": 1696.0,
+   "carla_moi": 1.0,
+   "carla_com_x": 0.6,
+   "wheel_x_m": [
+    1.479,
+    1.479,
+    -1.393,
+    -1.393
+   ],
+   "max_steer_deg": 69.99999237060547,
+   "steering_curve": [
+    [
+     0.0,
+     1.0
+    ],
+    [
+     20.0,
+     0.9
+    ],
+    [
+     60.0,
+     0.8
+    ],
+    [
+     120.0,
+     0.7
+    ]
+   ],
+   "tire_friction": 0.9914,
+   "drag_coefficient": 0.30000001192092896,
+   "fit": "multiple shooting on the CARLA run (2 s windows every 0.5 s): e_y and yaw rate",
+   "fit_rms_before": 0.8806,
+   "fit_rms_after": 0.278,
+   "fit_ticks": 148,
+   "fitted": [
+    "c_front",
+    "c_rear",
+    "steer_gain",
+    "mu"
+   ],
+   "from_carla": [
+    "mass",
+    "iz",
+    "a",
+    "b",
+    "max_steer_rad",
+    "length",
+    "width"
+   ]
+  }
+ },
+ "fit": {
+  "rms_before": 0.8806,
+  "rms_after": 0.278,
+  "history": [
+   0.77542,
+   0.20051,
+   0.19536,
+   0.19536,
+   0.104,
+   0.0855,
+   0.0855,
+   0.08327,
+   0.08327,
+   0.08092,
+   0.07889,
+   0.07808,
+   0.0773
+  ]
+ },
+ "explain": "CARLA 실행 기록(조향각, 속도, 횡 위치, 요레이트)에 동역학 자전거 모델의 코너링 강성, 조향 이득, 그립을 맞췄어요. 질량, 관성, 축 위치, 최대 조향각은 CARLA 차량 물리 설정 값 그대로예요."
+}

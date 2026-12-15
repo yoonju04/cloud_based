@@ -92,7 +92,7 @@ def labels(meta: dict) -> tuple[str, str]:
     kind = kind_of(meta["simulator"])
     sim = (f"CARLA {meta.get('server_version', '')} {str(meta.get('town', '')).split('/')[-1]}".strip() if kind == "carla"
            else f"esmini {str(meta.get('esmini', '')).split()[0] if meta.get('esmini') else ''}".strip())
-    level = "SIL conditions (lidar 10 Hz, occlusion, brake lag, wet)" if meta["level"] == "sil" else "local, ideal conditions"
+    level = meta.get("conditions") or ("SIL conditions (lidar 10 Hz, occlusion, brake lag, wet)" if meta["level"] == "sil" else "local, ideal conditions")
     code = meta.get("code_label") or ("stack as sent (v1)" if meta.get("code_sha") == code_sha({}) else f"code {meta.get('code_sha')}")
     return f"{sim} | {level}", f"{meta['scenario']} value={meta.get('value')} seed={meta['seed']} | {code}"
 

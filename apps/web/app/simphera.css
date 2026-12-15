@@ -330,7 +330,8 @@
 .a2a-files { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .a2a-files a { text-decoration: none; }
 .warning-t { color: var(--s-warning); }
-.lp { border-left-color: var(--s-success); background: var(--s-success-bg); margin-top: 10px; }
+.lp-more { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--s-line); }
+.lp-more summary { cursor: pointer; color: var(--s-muted); font-size: 13px; }
 .lp-btns { display: flex; gap: 8px; flex-wrap: wrap; }
 .lp-btns a { text-decoration: none; }
 .a2a-task pre { max-height: 420px; overflow: auto; }

@@ -26,7 +26,7 @@ from handoff.models import Capsule, Diagnosis, Manifest, PairedResult
 from handoff.reproduction import EXPERIMENTS, Experiments, check_sil_simulator_run, conclude, sil_simulator_command
 from handoff.resources import QUEUE_NAME, Services, object_key
 from handoff.rules import diagnose_capsule
-from handoff.db import CapsuleRecord, CaseFlowRecord, DiagnosisRecord, ExperimentRecord, HypothesisRecord
+from handoff.db import CapsuleRecord, CaseDispatchRecord, CaseFlowRecord, DiagnosisRecord, ExperimentRecord, HypothesisRecord
 from handoff import a2a, codeflow, render, videos as video_index
 from handoff.upload import UploadError, analyse_upload
 from handoff.simadapters.registry import provenance as simadapters_provenance
@@ -149,7 +149,7 @@ def investigate(services: Services, event: dict) -> dict:
     _say(services, key, tenant, "analysis_agent", "dev_team", "analysis", first["headline"], _analysis_brief(first))
     _step(services, key, tenant, "AnalysisReady", f"v1 · {first['headline']}")
     _film(services, key, tenant, capsule, flow, "v1")
-    a2a.evidence_on_failure(services, tenant, key, "v1", "case_opened")  # the dev agent asks for the evidence of the failure
+    _evidence_once_sent(services, tenant, key, "case_opened")  # the dev agent asks for the evidence, only once the capsule was sent
     return {"capsule_key": key, "status": "diagnosed"}
 
 
@@ -229,6 +229,7 @@ def send_version(services: Services, key: str, tenant: str, *, by: str, why: str
         data = dict(record.data)
         if data["state"] != "dev_fix":
             raise NotWaiting(f"지금은 개발팀이 새 버전을 보낼 단계가 아니에요 ({data['state']})")
+        _require_sent(session, key)
         if not why.strip():
             raise ValueError("무엇을 왜 고쳤는지 한 줄 적어 주세요")
         unknown = sorted(set(files) - set(codeflow.SUT_FILES) - set(previous or {}))
@@ -318,6 +319,7 @@ def upload_code(services: Services, key: str, tenant: str, *, filename: str, con
         data = dict(record.data)
         if data["state"] != "dev_fix":
             raise NotWaiting(f"코드 파일은 개발팀 수정 단계에서 올릴 수 있어요 (지금: {data['state']})")
+        _require_sent(session, key)
         capsule = _load(services, row)
     m = capsule.manifest
     find = lambda level, kind, sha: video_index.lookup(services, tenant, m.scenario.key, m.scenario.parameter_value, m.seed, level, kind, sha)  # noqa: E731
@@ -348,10 +350,19 @@ def videos(services: Services, key: str, tenant: str) -> dict:
         value, seed = scenario.get("parameter_value"), int(row.manifest.get("seed", 0))
         data = record.data if record else {"versions": [{"version": "v1", "files": {}}], "current": "v1"}
     out = {}
+    scene = _scene_job(services, tenant, key)  # a zip's own scene: its v1 code is the handed-over controller, recorded under that job's code_sha
     for item in data["versions"]:
         sha = codeflow.code_sha(data, item["version"])
-        find = lambda level, kind: video_index.lookup(services, tenant, scenario["key"], value, seed, level, kind, sha)  # noqa: E731
-        out[item["version"]] = {"code_sha": sha, "sil_carla": find("sil", "carla"), "sil_esmini": find("sil", "esmini"), "local_esmini": find("local", "esmini")}
+        shas = [sha] + ([scene["code_sha"]] if scene and item["version"] == "v1" and scene["code_sha"] != sha else [])
+
+        def find(level: str, kind: str, shas=shas):
+            for one in shas:
+                hit = video_index.lookup(services, tenant, scenario["key"], value, seed, level, kind, one)
+                if hit:
+                    return hit
+            return None
+        out[item["version"]] = {"code_sha": sha, "sil_carla": find("sil", "carla"), "sil_esmini": find("sil", "esmini"), "local_esmini": find("local", "esmini"),
+                                "local_python": find("local", "python")}
     return {"capsule_key": key, "scenario": scenario["key"], "value": value, "seed": seed, "versions": out, "renderer": render.status(key),
             "note": "모든 실행이 영상을 자동으로 남겨요: CARLA 실행은 CARLA 러너(지금은 테스트 PC)가 찍어 올리고, esmini 영상은 서버가 케이스가 열릴 때와 재실행 뒤마다 같은 코드를 esmini로 다시 돌려 찍어요. 영상은 객체 저장소(AWS에서는 S3)에 있어요."}
 
@@ -621,7 +632,7 @@ def _ensure_flow(services: Services, key: str, tenant: str) -> None:
         if session.get(CaseFlowRecord, key) is None:
             session.add(CaseFlowRecord(capsule_key=key, tenant_id=tenant, state=flow["state"], data=flow))
     _step(services, key, tenant, "AnalysisReady", f"v1 · {flow['analyses'][-1]['headline']}")
-    a2a.evidence_on_failure(services, tenant, key, "v1", "case_opened")
+    _evidence_once_sent(services, tenant, key, "case_opened")
 
 
 def get_capsule(services: Services, key: str, tenant: str) -> dict | None:
@@ -630,7 +641,362 @@ def get_capsule(services: Services, key: str, tenant: str) -> dict | None:
         row = session.get(CapsuleRecord, key)
         if row is None or row.tenant_id != tenant:
             return None
-        return _view(session, row)
+        out = _view(session, row)
+    out["llm"] = {"provider": services.settings.llm_provider, "real": services.settings.llm_provider not in ("mock", "", None)}
+    return out
+
+
+# ---------------------------------------------------------------- capsule bundling: the test team edits, then 전송 (send) to the dev team
+
+SEVERITIES = {"high": "높음", "medium": "보통", "low": "낮음"}
+RUN_TARGETS = ("carla", "local", "both")
+OPTIONAL_EVIDENCE = ("cloud_video", "local_video", "telemetry", "run_log", "local_package")
+
+
+class DispatchError(ValueError):
+    pass
+
+
+def _default_dispatch(by: str) -> dict:
+    return {"notes": "", "severity": "medium", "exclude_files": [], "evidence": {k: True for k in OPTIONAL_EVIDENCE},
+            "run": {"target": "carla", "repeats": None}, "created_by": by, "created_at": codeflow.now(), "history": [], "runs": []}
+
+
+def start_draft(services: Services, key: str, tenant: str, *, by: str) -> dict:
+    """A case the test team just made stays with them as a draft capsule until they press 전송."""
+    with _session(services, tenant) as session:
+        row = session.get(CaseDispatchRecord, key)
+        if row is None:
+            row = CaseDispatchRecord(capsule_key=key, tenant_id=tenant, state="draft", data=_default_dispatch(by))
+            session.add(row)
+        return _dispatch_view(row)
+
+
+def _dispatch_view(row: CaseDispatchRecord | None) -> dict | None:
+    if row is None:
+        return None
+    return {"state": row.state, **(row.data or {})}
+
+
+def _dispatch_of(session, key: str) -> dict:
+    """The case's capsule as the test team bundles it. No row (an older case, or a case reopened by another run) is a draft:
+    nothing reaches the dev team until the test engineer presses 전송."""
+    found = _dispatch_view(session.get(CaseDispatchRecord, key))
+    return found if found is not None else {"state": "draft", **_default_dispatch("테스트팀"), "created_at": None}
+
+
+def _is_sent(session, key: str) -> bool:
+    row = session.get(CaseDispatchRecord, key)
+    return row is not None and row.state == "sent"
+
+
+def _require_sent(session, key: str) -> None:
+    if not _is_sent(session, key):
+        raise NotWaiting("테스트팀이 아직 캡슐을 전송하지 않았어요")
+
+
+def _evidence_once_sent(services: Services, tenant: str, key: str, trigger: str) -> None:
+    """The dev agent asks the test agent for the failure's evidence only once the capsule has been sent (it is the dev side acting)."""
+    with _session(services, tenant) as session:
+        sent = _is_sent(session, key) and session.get(CaseFlowRecord, key) is not None
+    if sent:
+        a2a.evidence_on_failure(services, tenant, key, "v1", trigger)
+
+
+def _dispatch_row(session, key: str, tenant: str) -> CaseDispatchRecord:
+    cap = session.get(CapsuleRecord, key)
+    if cap is None or cap.tenant_id != tenant:
+        raise MissingCapsule(key)
+    row = session.get(CaseDispatchRecord, key)
+    if row is None:  # an older case or one reopened by another run: it starts its draft now
+        row = CaseDispatchRecord(capsule_key=key, tenant_id=tenant, state="draft", data=_default_dispatch("테스트팀"))
+        session.add(row)
+        session.flush()
+    return row
+
+
+def update_dispatch(services: Services, key: str, tenant: str, *, by: str, changes: dict) -> dict:
+    """The test engineer's edits to the capsule before 전송: notes, severity, enclosed files/evidence, run settings."""
+    with _session(services, tenant) as session:
+        row = _dispatch_row(session, key, tenant)
+        if row.state != "draft":
+            raise DispatchError("이미 개발팀에 전송한 캡슐이에요. 전송한 뒤에는 고칠 수 없어요")
+        data = json.loads(json.dumps(row.data or {}))
+        what = []
+        if "notes" in changes:
+            notes = str(changes["notes"] or "")
+            if len(notes) > 2000:
+                raise DispatchError("메모는 2000자까지 쓸 수 있어요")
+            if notes != data.get("notes"):
+                data["notes"] = notes
+                what.append("메모")
+        if "severity" in changes:
+            if changes["severity"] not in SEVERITIES:
+                raise DispatchError("심각도는 높음 · 보통 · 낮음 중 하나예요")
+            if changes["severity"] != data.get("severity"):
+                data["severity"] = changes["severity"]
+                what.append("심각도 " + SEVERITIES[changes["severity"]])
+        if "exclude_files" in changes:
+            files = sorted({str(f) for f in changes["exclude_files"] or []} - {"manifest.json", "result.json"})  # the capsule's identity always goes
+            if files != data.get("exclude_files"):
+                data["exclude_files"] = files
+                what.append("동봉 파일")
+        if "evidence" in changes:
+            ev = {k: bool((changes["evidence"] or {}).get(k, data.get("evidence", {}).get(k, True))) for k in OPTIONAL_EVIDENCE}
+            if ev != data.get("evidence"):
+                data["evidence"] = ev
+                what.append("동봉 증거")
+        if "run" in changes:
+            run = dict(changes["run"] or {})
+            target = run.get("target", data.get("run", {}).get("target", "carla"))
+            if target not in RUN_TARGETS:
+                raise DispatchError("실행 대상은 carla · local · both 중 하나예요")
+            repeats = run.get("repeats")
+            if repeats is not None:
+                repeats = int(repeats)
+                if not 1 <= repeats <= 8:
+                    raise DispatchError("CARLA 반복 횟수는 1~8번이에요")
+            new = {"target": target, "repeats": repeats}
+            if new != data.get("run"):
+                data["run"] = new
+                what.append("실행 설정")
+        if what:
+            data.setdefault("history", []).append({"at": codeflow.now(), "by": by, "what": ", ".join(what)})
+            data["history"] = data["history"][-30:]
+        row.data = data
+        return _dispatch_view(row)
+
+
+def send_dispatch(services: Services, key: str, tenant: str, *, by: str) -> dict:
+    """전송: the capsule goes to the dev team (their inbox shows it from now on, with the AI analysis)."""
+    with _session(services, tenant) as session:
+        row = _dispatch_row(session, key, tenant)
+        if row.state == "sent":
+            return _dispatch_view(row)
+        data = json.loads(json.dumps(row.data or {}))
+        data.update(sent_by=by, sent_at=codeflow.now())
+        data.setdefault("history", []).append({"at": data["sent_at"], "by": by, "what": "개발팀에 전송"})
+        row.data, row.state = data, "sent"
+        out = _dispatch_view(row)
+    sev = SEVERITIES.get(out.get("severity"), "")
+    _say(services, key, tenant, "test_team", "dev_team", "capsule_sent", f"{by}: 캡슐 전송 (심각도 {sev})" + (f" · {out['notes'][:300]}" if out.get("notes") else ""),
+         {"severity": out.get("severity"), "notes": out.get("notes"), "exclude_files": out.get("exclude_files"), "evidence": out.get("evidence"), "run": out.get("run")})
+    _step(services, key, tenant, "CapsuleSent", f"{by} · 심각도 {sev}")
+    _evidence_once_sent(services, tenant, key, "capsule_sent")
+    return out
+
+
+SWEEP_MAX_POINTS, SWEEP_MIN_POINTS, SWEEP_KEEP = 9, 3, 6
+
+
+def judge(result: dict | None, criteria: list | None = None) -> dict | None:
+    """Pass/fail of one point. For now the existing verdict logic (no collision, no phantom brake; codeflow.passed).
+    `criteria` is the hook for test-defined pass/fail rules: they would replace this verdict later without touching the sweep."""
+    if not result or result.get("verdict") not in ("PASS", "FAIL"):
+        return None
+    return {"passed": codeflow.passed(result), "basis": "기존 판정 (충돌 여부)"}
+
+
+def sweep_parameters(services: Services, key: str, tenant: str) -> dict:
+    """The scenario parameters a sweep can vary: the capsule's own swept parameter (from its scenario), with its current value."""
+    with _session(services, tenant) as session:
+        row = session.get(CapsuleRecord, key)
+        if row is None or row.tenant_id != tenant:
+            raise MissingCapsule(key)
+        scenario = row.manifest["scenario"]
+    label = scenario.get("parameter") or "parameter"
+    from handoff.xsim import scenarios as xs
+
+    if xs.is_xsim(scenario["key"]):
+        label = xs.build(scenario["key"], scenario.get("parameter_value")).value_label
+    value = scenario.get("parameter_value")
+    return {"capsule_key": key, "scenario": scenario["key"], "parameters": [{"name": scenario.get("parameter") or "parameter", "label": label, "value": value}],
+            "mode": "carla", "max_points": SWEEP_MAX_POINTS, "min_points": SWEEP_MIN_POINTS, "default_points": 5,
+            "note": "한 점마다 CARLA 작업 1개가 테스트 PC 실행기로 가요. 작업마다 CARLA를 비우고 시작해요."}
+
+
+def _point_view(services: Services, tenant: str, point: dict) -> dict:
+    from handoff import carla_jobs
+
+    job = carla_jobs.get_job(services, tenant, point["job_id"]) if point.get("job_id") else None
+    out = {"value": point["value"], "job_id": point.get("job_id"), "state": job["state"] if job else "failed", "state_label": job["state_label"] if job else "작업 없음",
+           "progress": job["progress"] if job else 0.0, "message": job["message"] if job else "", "verdict": None, "passed": None, "min_gap_m": None,
+           "contact_s": None, "min_ttc_s": None, "video": None}
+    result = (job or {}).get("result")
+    if job and job["state"] == "done" and result:
+        judged = judge(result)
+        out.update(verdict=result.get("verdict"), passed=judged["passed"] if judged else None, min_gap_m=result.get("min_gap_m"), contact_s=result.get("contact_s"),
+                   min_ttc_s=result.get("min_ttc_s"), video=(job.get("video") or {}).get("url"), basis=judged["basis"] if judged else None)
+    return out
+
+
+def boundary_of(points: list[dict]) -> list[dict]:
+    """Where the result flips between neighbouring judged points. The boundary lies inside the interval, not at a measured value."""
+    judged = sorted((p for p in points if p.get("passed") is not None), key=lambda p: p["value"])
+    out = []
+    for a, b in zip(judged, judged[1:]):
+        if a["passed"] != b["passed"]:
+            between = [p for p in points if a["value"] < p["value"] < b["value"]]  # points that failed to run or are still running
+            out.append({"from": a["value"], "to": b["value"], "from_passed": a["passed"], "to_passed": b["passed"], "unjudged_between": len(between)})
+    return out
+
+
+def sweeps_view(services: Services, key: str, tenant: str) -> dict:
+    """The sweeps attached to the capsule, with each point's real CARLA job result as far as it has finished."""
+    with _session(services, tenant) as session:
+        cap = session.get(CapsuleRecord, key)
+        if cap is None or cap.tenant_id != tenant:
+            raise MissingCapsule(key)
+        disp = session.get(CaseDispatchRecord, key)
+        stored = json.loads(json.dumps(((disp.data or {}).get("sweeps") if disp is not None else None) or []))
+    out = []
+    for sweep in stored:
+        points = [_point_view(services, tenant, p) for p in sweep["points"]]
+        finished = [p for p in points if p["state"] in ("done", "failed")]
+        out.append({**{k: v for k, v in sweep.items() if k != "points"}, "points": points, "boundary": boundary_of(points),
+                    "finished": len(finished), "total": len(points), "done": len(finished) == len(points),
+                    "judged": sum(1 for p in points if p["passed"] is not None), "failed": sum(1 for p in points if p["state"] == "failed")})
+    return {"capsule_key": key, "sweeps": out}
+
+
+def run_sweep(services: Services, key: str, tenant: str, *, by: str, parameter: str, start: float, end: float, steps: int) -> dict:
+    """경계 탐색: queue one real CARLA job per value between start and end (same code, same seed); the PC runner empties CARLA before each job.
+
+    Only while the capsule is still a draft: the sweep is part of what the test team sends. Each point is judged by `judge` (the existing verdict)."""
+    import math
+    import uuid
+
+    from handoff import carla_jobs
+
+    params = sweep_parameters(services, key, tenant)["parameters"]
+    if parameter not in [p["name"] for p in params]:
+        raise DispatchError("이 장면에서 바꿀 수 있는 값이 아니에요: " + str(parameter))
+    start, end, steps = float(start), float(end), int(steps)
+    if not (math.isfinite(start) and math.isfinite(end)) or not start < end:
+        raise DispatchError("범위는 시작값 < 끝값이어야 해요")
+    if not SWEEP_MIN_POINTS <= steps <= SWEEP_MAX_POINTS:
+        raise DispatchError(f"점 개수는 {SWEEP_MIN_POINTS}~{SWEEP_MAX_POINTS}개예요 (점마다 CARLA 실행이 한 번씩 돌아요)")
+    if any(not s["done"] for s in sweeps_view(services, key, tenant)["sweeps"]):
+        raise DispatchError("아직 돌고 있는 경계 탐색이 있어요. 끝나거나 지운 다음에 새로 시작하세요")
+    with _session(services, tenant) as session:
+        row, record = _flow(session, key, tenant)
+        disp = _dispatch_row(session, key, tenant)
+        if disp.state != "draft":
+            raise DispatchError("이미 개발팀에 전송한 캡슐이에요. 전송한 뒤에는 경계 탐색을 추가할 수 없어요")
+        data = dict(record.data)
+        scenario = row.manifest["scenario"]
+        seed = int(row.manifest.get("seed", 0))
+        version = data["current"]
+        overrides = codeflow.overrides_of(data, version)
+    sweep_id = "sw_" + uuid.uuid4().hex[:8]
+    values = [round(start + (end - start) * i / (steps - 1), 4) for i in range(steps)]
+    points = []
+    for i, value in enumerate(values):
+        job = carla_jobs.enqueue(services, tenant, origin="sweep", scenario=scenario["key"], value=value, seed=seed, overrides=overrides, by=by, capsule_key=key,
+                                 version=version, extra={"filename": f"경계 탐색 {i + 1}/{steps} · {parameter} {value}", "sweep_id": sweep_id, "sweep_index": i, "repeats": 1})
+        points.append({"value": value, "job_id": job["id"]})
+    label = next(p["label"] for p in params if p["name"] == parameter)
+    entry = {"id": sweep_id, "parameter": parameter, "label": label, "start": start, "end": end, "steps": steps, "version": version, "seed": seed,
+             "mode": "carla", "by": by, "at": codeflow.now(), "points": points}
+    with _session(services, tenant) as session:
+        disp = _dispatch_row(session, key, tenant)
+        d = json.loads(json.dumps(disp.data or {}))
+        d["sweeps"] = (d.get("sweeps") or [])[-(SWEEP_KEEP - 1):] + [entry]
+        d.setdefault("history", []).append({"at": entry["at"], "by": by, "what": f"경계 탐색 시작 ({label} {start}~{end}, {steps}점, CARLA)"})
+        disp.data = d
+    return next(s for s in sweeps_view(services, key, tenant)["sweeps"] if s["id"] == sweep_id)
+
+
+def delete_sweep(services: Services, key: str, tenant: str, *, by: str, sweep_id: str) -> dict:
+    """Take a sweep out of the draft capsule. Points still waiting for the runner are cancelled; one already running is left to finish."""
+    from handoff import carla_jobs
+
+    with _session(services, tenant) as session:
+        disp = _dispatch_row(session, key, tenant)
+        if disp.state != "draft":
+            raise DispatchError("이미 개발팀에 전송한 캡슐이에요. 전송한 뒤에는 지울 수 없어요")
+        d = json.loads(json.dumps(disp.data or {}))
+        gone = [s for s in d.get("sweeps") or [] if s["id"] == sweep_id]
+        if not gone:
+            raise DispatchError("그런 경계 탐색이 없어요")
+        d["sweeps"] = [s for s in d["sweeps"] if s["id"] != sweep_id]
+        d.setdefault("history", []).append({"at": codeflow.now(), "by": by, "what": "경계 탐색 지움"})
+        disp.data = d
+    for point in gone[0]["points"]:
+        carla_jobs.cancel_queued(services, tenant, point["job_id"], "경계 탐색을 지워서 취소했어요")
+    return sweeps_view(services, key, tenant)
+
+
+def run_capsule(services: Services, key: str, tenant: str, *, by: str, target: str) -> dict:
+    """The dev engineer runs the capsule they received: the current version on CARLA (runner queue) and/or in the local Python world.
+
+    Nothing about the case's stage changes: these runs are for the developer to see the failure themselves.
+    """
+    if target not in RUN_TARGETS:
+        raise DispatchError("실행 대상은 carla · local · both 중 하나예요")
+    with _session(services, tenant) as session:
+        row, record = _flow(session, key, tenant)
+        disp = session.get(CaseDispatchRecord, key)
+        if disp is None or disp.state != "sent":
+            raise DispatchError("테스트팀이 아직 이 캡슐을 전송하지 않았어요")
+        data = dict(record.data)
+        settings = (disp.data or {}).get("run", {})
+        scenario = row.manifest["scenario"]
+        value, seed = scenario.get("parameter_value"), int(row.manifest.get("seed", 0))
+        version = data["current"]
+        overrides = codeflow.overrides_of(data, version)
+        capsule = _load(services, row)
+    made = []
+    if target in ("carla", "both"):
+        from handoff import carla_jobs
+
+        extra = {"filename": f"{version} 캡슐 실행 (개발팀)", "capsule_run": True}
+        if settings.get("repeats"):
+            extra["repeats"] = int(settings["repeats"])
+        job = carla_jobs.enqueue(services, tenant, origin="capsule_run", scenario=scenario["key"], value=value, seed=seed, overrides=overrides, by=by,
+                                 capsule_key=key, version=version, extra=extra)
+        made.append({"id": job["id"], "target": "carla", "version": version, "by": by, "at": codeflow.now(), "job_id": job["id"], "state": "queued"})
+        _say(services, key, tenant, "dev_team", "carla_runner", "carla_job", f"{by}: 캡슐 {version} → CARLA 실행기 대기열 ({job['id']})", {"job": job["id"], "code_sha": job["code_sha"]})
+    if target in ("local", "both"):
+        made.append(_run_local(services, tenant, key, capsule, data, version, scenario["key"], value, seed, overrides, by))
+    with _session(services, tenant) as session:
+        disp = session.get(CaseDispatchRecord, key)
+        d = json.loads(json.dumps(disp.data or {}))
+        d["runs"] = (d.get("runs") or [])[-18:] + made
+        disp.data = d
+    return {"runs": made}
+
+
+def _run_local(services: Services, tenant: str, key: str, capsule: Capsule, data: dict, version: str, scenario: str, value, seed: int,
+               overrides: dict, by: str) -> dict:
+    """The local side of the capsule, on the server: the zip's own scene in the local Python world (with its video), else the stack's Python world."""
+    import uuid
+
+    from handoff.xsim import service as xsim
+
+    run_id = "lr_" + uuid.uuid4().hex[:10]
+    entry = {"id": run_id, "target": "local", "version": version, "by": by, "at": codeflow.now()}
+    try:
+        if xsim.S.is_xsim(scenario):
+            job = {"scenario": scenario, "value": value, "seed": seed, "overrides": overrides, "code_sha": codeflow.digest(json.dumps(overrides, sort_keys=True)),
+                   "filename": f"{version} 캡슐 실행 (개발팀)"}
+            run = xsim.local_run(job)
+            entry.update(simulator=run.get("simulator"), verdict=run.get("verdict"), contact_s=run.get("contact_s"), min_gap_m=run.get("min_gap_m"),
+                         fail_reason=run.get("fail_reason"), state="done")
+            try:
+                video = xsim.local_video(services, tenant, job, run=run)
+                entry["video"] = {k: video.get(k) for k in ("id", "url", "simulator_label", "duration_s", "source_label", "how")}
+            except Exception as exc:
+                entry["video_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        else:
+            result = codeflow.rerun_version(data, capsule, version)
+            local = (result.get("kpi") or {}).get("local") or {}
+            entry.update(simulator=result.get("simulator"), verdict=local.get("verdict"), contact_s=local.get("contact_s"), min_gap_m=local.get("min_gap_m"), state="done")
+    except Exception as exc:
+        entry.update(state="failed", error=f"{type(exc).__name__}: {str(exc)[:300]}")
+    _say(services, key, tenant, "dev_team", "local_sim", "capsule_local_run",
+         f"{by}: 캡슐 {version} 로컬 실행 → {entry.get('verdict') or entry.get('error')}", {k: v for k, v in entry.items() if k != "video"})
+    return entry
 
 
 def list_capsules(services: Services, tenant: str) -> list[dict]:
@@ -671,7 +1037,7 @@ def list_audit(services: Services, key: str, tenant: str) -> list[dict]:
 
 
 # Audit steps a person has to see. The screen turns these into notifications.
-EVENT_STEPS = ("PersistHypotheses", "Approval", "SilSimulatorResult", "AnalysisReady", "VersionSent", "RerunDone")
+EVENT_STEPS = ("PersistHypotheses", "Approval", "SilSimulatorResult", "AnalysisReady", "VersionSent", "RerunDone", "CapsuleSent")
 
 
 def list_events(services: Services, tenant: str, *, after: int = 0, limit: int = 50) -> list[dict]:
@@ -847,9 +1213,14 @@ def _view(session, row: CapsuleRecord) -> dict:
         capsule_scenario = row.manifest["scenario"]["key"]
         flow = {**flow, "carla": {"file": f"{capsule_scenario}_sil_carla_{flow['current']}.json", "bundle": f"{capsule_scenario}_{flow['current']}_code.json",
                                   "command": f"python -m handoff.rerun_local {capsule_scenario}_{flow['current']}_code.json --backend carla --level sil -o {capsule_scenario}_sil_carla_{flow['current']}.json"}}
+    dispatch = _dispatch_of(session, row.capsule_key)
+    stage = codeflow.stage_of(row.status, record.data if record is not None else None)
+    if dispatch["state"] == "draft":
+        stage = {"index": 2, "state": "draft", "turn": "test", "label": "캡슐 동봉 중 (테스트팀)", "tone": "warning"}
     return {
         "flow": flow,
-        "stage": codeflow.stage_of(row.status, record.data if record is not None else None),
+        "dispatch": dispatch,
+        "stage": stage,
         "sources": row.manifest.get("sources") or {},
         "capsule_key": row.capsule_key,
         "idempotency_key": row.idempotency_key,
@@ -893,5 +1264,6 @@ def _summary(session, row: CapsuleRecord) -> dict:
         "sources": view["sources"],
         "kpi": {mode: codeflow.kpi(row.result.get(mode) or {}) for mode in ("local", "sil")},
         "headline": ((view["flow"] or {}).get("analyses") or [{}])[-1].get("headline"),
+        "dispatch": {k: (view["dispatch"] or {}).get(k) for k in ("state", "severity", "sent_by", "sent_at")} if view["dispatch"] else None,
         "created_at": row.created_at.isoformat() if row.created_at else None,
     }

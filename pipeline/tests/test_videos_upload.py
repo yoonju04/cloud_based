@@ -28,6 +28,7 @@ def case(tmp_path, monkeypatch):
 
     def open_case(run_id: str) -> str:
         key = client.post(f"/v1/integrations/simphera/runs/{run_id}").json()["capsule_key"]
+        client.post(f"/v1/capsules/{key}/dispatch/send", json={"by": "정윤주"})  # 캡슐 동봉 → 전송 (the dev team gets it now)
         process_one(services)
         return key
 

@@ -61,6 +61,7 @@ def test_xsim_job_opens_a_case_with_the_generic_analysis_and_its_own_local_packa
     got = claim(client)
     client.post(f"/v1/runner/jobs/{job['id']}/result", json={"runner_id": "pc-1", "run": xsim_result(got["bundle"])}, headers=AUTH)
     case = client.post(f"/v1/carla/jobs/{job['id']}/case").json()
+    client.post(f"/v1/capsules/{case['capsule_key']}/dispatch/send", json={"by": "정윤주"})  # 캡슐 동봉 → 전송 (the dev team gets it now)
     process_one(client.services)
     view = client.get(f"/v1/capsules/{case['capsule_key']}").json()
     a = view["flow"]["analyses"][-1]
@@ -79,6 +80,7 @@ def test_fixed_zip_uploaded_on_the_case_becomes_the_next_version_and_goes_to_car
     got = claim(client)
     client.post(f"/v1/runner/jobs/{job['id']}/result", json={"runner_id": "pc-1", "run": xsim_result(got["bundle"], data / "curve_evasive_v1_carla_run.json")}, headers=AUTH)
     key = client.post(f"/v1/carla/jobs/{job['id']}/case").json()["capsule_key"]
+    client.post(f"/v1/capsules/{key}/dispatch/send", json={"by": "정윤주"})  # 캡슐 동봉 → 전송 (the dev team gets it now)
     process_one(client.services)
     assert client.get(f"/v1/capsules/{key}").json()["flow"]["state"] == "dev_fix"
 
@@ -110,6 +112,7 @@ def test_cut_in_case_rejects_a_zip(client):
     from handoff.workflow import process_one
 
     key = client.post("/v1/integrations/simphera/runs/cut_in_carla_sil").json()["capsule_key"]
+    client.post(f"/v1/capsules/{key}/dispatch/send", json={"by": "정윤주"})  # 캡슐 동봉 → 전송 (the dev team gets it now)
     process_one(client.services)
     blob = base64.b64encode(build_zip("curve_evasive", None, S.demo_source("curve_evasive", "fix"))).decode()
     r = client.post(f"/v1/capsules/{key}/uploads", json={"by": "전수빈", "filename": "x.zip", "content": blob, "encoding": "base64"})

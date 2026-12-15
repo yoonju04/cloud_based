@@ -167,8 +167,9 @@ def clean_carla(when: str) -> str:
     try:
         done = subprocess.run([PYTHON, "-m", "handoff.xsim.carla_sweep"], cwd=str(REPO / "pipeline"), env=env, capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=120)
-        line = (done.stdout or "").strip().splitlines()[-1] if (done.stdout or "").strip() else ""
-        got = json.loads(line) if line.startswith("{") else None
+        # CARLA's client library prints its own INFO lines after ours, so take the last JSON line
+        lines = [x.strip() for x in (done.stdout or "").splitlines() if x.strip().startswith("{")]
+        got = json.loads(lines[-1]) if lines else None
     except Exception as exc:  # cleaning must never stop the runner
         return f"CARLA 비우기({when}) 실패: {type(exc).__name__}: {str(exc)[:200]}"
     if got is None:

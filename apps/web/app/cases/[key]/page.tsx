@@ -12,6 +12,7 @@ import { LocalPackage } from "../../../components/LocalPackage";
 import { SimVideos, type VideoSlot } from "../../../components/SimVideos";
 import { AgentChat } from "../../../components/AgentChat";
 import { SweepPanel } from "../../../components/Sweep";
+import { TriageEditor, TriageSummary, type Report, type TriageState } from "../../../components/Triage";
 import { HOME, type Account } from "../../../lib/account";
 import { downloadText, downloadZip } from "../../../lib/download";
 import type { CarlaStatus } from "../../../components/CarlaRunner";
@@ -288,7 +289,7 @@ function Overview({ view, vids, account }: { view: CapsuleView; vids: CaseVideos
   return (
     <>
       <StatusBanner view={view} vids={vids} />
-      {account.role === "dev" && view.dispatch?.state === "sent" && <ReceivedCapsule view={view} account={account} />}
+      {account.role === "dev" && view.dispatch?.state === "sent" && <ReceivedCapsule view={view} account={account} vids={vids} />}
 
       <div className="ov">
         <section className="s-card">
@@ -1162,10 +1163,18 @@ function BundleTab({ view, vids, account, onDone }: { view: CapsuleView; vids: C
   const [error, setError] = useState<string | null>(null);
   useEffect(() => { call<{ files: CapsuleFile[] }>("/v1/capsules/" + view.capsule_key + "/capsule").then((x) => setFiles(x.files)).catch(() => setFiles([])); }, [view.capsule_key]);
   useEffect(() => { if (!dirty && d) setForm(d); }, [d, dirty]);
+  // The defect report starts from what the case really stored (auto-filled, marked as such); the engineer edits it.
+  const [pre, setPre] = useState<Report | null>(null);
+  useEffect(() => {
+    if (!d || d.report || d.state !== "draft") return;
+    call<Report>("/v1/capsules/" + view.capsule_key + "/report-prefill").then(setPre).catch(() => undefined);
+  }, [view.capsule_key, d?.state, !!d?.report]);
   if (!d || !form) return <p className="muted">이 케이스는 캡슐 동봉 단계 없이 개발팀에 간 케이스예요.</p>;
   const editable = d.state === "draft" && account.role === "test";
   const set = (patch: Partial<Dispatch>) => { setForm({ ...form, ...patch }); setDirty(true); };
-  const body = () => ({ by: account.name, notes: form.notes, severity: form.severity, exclude_files: form.exclude_files, evidence: form.evidence });
+  const report: Report | null = form.report ?? pre;
+  const triage: TriageState = form.triage ? { verdict: form.triage.verdict, reason: form.triage.reason } : { verdict: null, reason: "" };
+  const body = () => ({ by: account.name, notes: form.notes, severity: form.severity, exclude_files: form.exclude_files, evidence: form.evidence, triage, ...(report ? { report } : {}) });
 
   async function save() {
     setBusy("save"); setError(null);
@@ -1190,6 +1199,7 @@ function BundleTab({ view, vids, account, onDone }: { view: CapsuleView; vids: C
         : <div className="s-callout accent" data-testid="bundle-draft"><b>캡슐 동봉 중 · 아직 개발팀에 가지 않았어요</b> · 아래 내용을 확인하고 고친 다음 "개발팀에 전송"을 누르세요</div>}
       <div className="ov">
         <div style={{ display: "grid", gap: 12, alignContent: "start" }}>
+          <TriageEditor triage={triage} report={report} editable={editable} onTriage={(t) => set({ triage: t })} onReport={(r) => set({ report: r })} />
           <section className="s-card" data-testid="bundle-form">
             <h2>개발팀에 전할 내용</h2>
             <div className="bd-field">
@@ -1203,7 +1213,7 @@ function BundleTab({ view, vids, account, onDone }: { view: CapsuleView; vids: C
               </div>
             </div>
             <label className="bd-field">
-              <span className="bd-label">메모 (개발팀에 보여요)</span>
+              <span className="bd-label">메모 (결함 보고서에 덧붙일 말 · 개발팀에 보여요)</span>
               <textarea className="s-input bd-notes" rows={4} maxLength={2000} value={form.notes} disabled={!editable} data-testid="bundle-notes"
                 placeholder="예: 곡선 진입 직후 차가 바깥 차로로 밀려요. CARLA에서만 재현돼요." onChange={(e) => set({ notes: e.target.value })} />
             </label>
@@ -1270,7 +1280,7 @@ function BundleTab({ view, vids, account, onDone }: { view: CapsuleView; vids: C
 }
 
 /** 받은 캡슐: what the test team sent, and running the capsule from the dev side (CARLA runner queue and/or the local Python world on the server). */
-function ReceivedCapsule({ view, account }: { view: CapsuleView; account: Account }) {
+function ReceivedCapsule({ view, account, vids }: { view: CapsuleView; account: Account; vids: CaseVideos | null }) {
   const d = view.dispatch!;
   const [jobs, setJobs] = useState<CarlaStatus["jobs"]>([]);
   const [busy, setBusy] = useState<string | null>(null);
@@ -1302,6 +1312,7 @@ function ReceivedCapsule({ view, account }: { view: CapsuleView; account: Accoun
         <span className="s-spacer" />
         <span className="faint">{when}</span>
       </div>
+      <TriageSummary capsuleKey={view.capsule_key} d={d} vids={vids} />
       {d.notes ? <p className="rc-notes">{d.notes}</p> : <p className="faint">메모 없음</p>}
       <p className="faint" style={{ margin: "4px 0 10px" }}>
         동봉: {enclosed.length ? enclosed.map((k) => EVIDENCE_LABEL[k]).join(" · ") : "기본 파일만"}{d.exclude_files?.length ? " · 빠진 파일 " + d.exclude_files.length + "개" : ""}

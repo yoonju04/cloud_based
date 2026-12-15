@@ -724,6 +724,73 @@ def _dispatch_row(session, key: str, tenant: str) -> CaseDispatchRecord:
     return row
 
 
+TRIAGE = {"product_defect": "제품 결함 (개발팀 수정 필요)", "sim_difference": "시뮬레이터·환경 차이", "test_issue": "테스트 문제 (시나리오·설정 오류)", "undecided": "판단 보류 (추가 확인 필요)"}
+REPORT_TEXT = {"title": 120, "expected": 600, "actual": 800, "frequency": 300}
+REPRO_FIELDS = ("scenario", "version", "seed", "simulator", "parameter")
+
+
+def _side_line(label: str, side) -> str | None:
+    """One real run as a sentence: only the numbers the run really has."""
+    if side is None or side.verdict not in ("PASS", "FAIL"):
+        return None
+    parts = [f"{label}: {side.verdict}"]
+    if side.verdict == "FAIL" and side.contact_s is not None:
+        parts.append(f"{side.contact_s}초에 충돌" + (f" (충돌 순간 속도 {side.contact_speed_mps} m/s)" if side.contact_speed_mps is not None else ""))
+    if side.min_gap_m is not None:
+        parts.append(f"최소 간격 {side.min_gap_m} m")
+    if side.brake_request_s is not None:
+        parts.append(f"제동 요청 {side.brake_request_s}초")
+    if side.phantom_brake:
+        parts.append("불필요한 제동(phantom brake) 있음")
+    return " · ".join(parts)
+
+
+def report_prefill(services: Services, key: str, tenant: str) -> dict:
+    """What the defect report can say before the test engineer writes anything: only values stored with the case, marked auto-filled.
+
+    A field with no data stays empty. The expected result is the platform's own verdict rule (no collision), not a guess."""
+    with _session(services, tenant) as session:
+        row = session.get(CapsuleRecord, key)
+        if row is None or row.tenant_id != tenant:
+            raise MissingCapsule(key)
+        record = session.get(CaseFlowRecord, key)
+        version = (record.data or {}).get("current") if record is not None else None
+        capsule = _load(services, row)
+    m, res = capsule.manifest, capsule.result
+    value = m.scenario.parameter_value
+    repro = {"scenario": m.scenario.key if (m.scenario.title or m.scenario.key) == m.scenario.key else f"{m.scenario.title} ({m.scenario.key})", "version": version or "v1", "seed": str(m.seed),
+             "simulator": res.sil.simulator or "", "parameter": f"{m.scenario.parameter} = {value}" if value is not None else ""}
+    actual = [x for x in (_side_line(f"클라우드 SIL({res.sil.simulator})" if res.sil.simulator else "클라우드 SIL", res.sil),
+                          _side_line(f"로컬({res.local.simulator})" if res.local.simulator else "로컬", res.local)) if x]
+    expected = "충돌 없이 끝까지 주행해야 해요 (지금 판정 기준: 충돌 여부)" if any(s.verdict in ("PASS", "FAIL") for s in (res.sil, res.local)) else ""
+    sil_line = _side_line("SIL", res.sil)
+    title = f"{m.scenario.title or m.scenario.key}: {sil_line[len('SIL: '):]}" if sil_line else ""
+    fields = {"title": title, "expected": expected, "actual": "\n".join(actual), "frequency": "", "repro": repro}
+    auto = {k: bool(v) for k, v in fields.items() if k != "repro"}
+    auto["repro"] = {k: bool(v) for k, v in repro.items()}
+    return {**fields, "auto": auto}
+
+
+def _clean_report(report: dict, old: dict | None) -> dict:
+    """Validate the test engineer's defect report. Unknown keys are dropped; every text has a length cap."""
+    out = {}
+    for name, cap in REPORT_TEXT.items():
+        text = str(report.get(name) or "")
+        if len(text) > cap:
+            raise DispatchError(f"결함 보고서 '{name}'은 {cap}자까지 쓸 수 있어요")
+        out[name] = text
+    repro = report.get("repro") or {}
+    out["repro"] = {}
+    for name in REPRO_FIELDS:
+        text = str(repro.get(name) or "")
+        if len(text) > 200:
+            raise DispatchError("재현 조건 항목은 200자까지 쓸 수 있어요")
+        out["repro"][name] = text
+    auto = report.get("auto") or {}
+    out["auto"] = {**{k: bool(auto.get(k)) for k in REPORT_TEXT}, "repro": {k: bool((auto.get("repro") or {}).get(k)) for k in REPRO_FIELDS}}
+    return out
+
+
 def update_dispatch(services: Services, key: str, tenant: str, *, by: str, changes: dict) -> dict:
     """The test engineer's edits to the capsule before 전송: notes, severity, enclosed files/evidence (older rows may still carry run settings: ignored)."""
     with _session(services, tenant) as session:
@@ -745,6 +812,23 @@ def update_dispatch(services: Services, key: str, tenant: str, *, by: str, chang
             if changes["severity"] != data.get("severity"):
                 data["severity"] = changes["severity"]
                 what.append("심각도 " + SEVERITIES[changes["severity"]])
+        if "triage" in changes and changes["triage"] is not None:
+            tri = changes["triage"] or {}
+            verdict = tri.get("verdict") or None
+            if verdict is not None and verdict not in TRIAGE:
+                raise DispatchError("실패 판정은 제품 결함 · 시뮬레이터·환경 차이 · 테스트 문제 · 판단 보류 중 하나예요")
+            reason = str(tri.get("reason") or "")
+            if len(reason) > 1000:
+                raise DispatchError("판정 근거는 1000자까지 쓸 수 있어요")
+            new = {"verdict": verdict, "reason": reason}
+            if new != data.get("triage"):
+                data["triage"] = new
+                what.append("실패 판정" + (f" ({TRIAGE[verdict]})" if verdict else ""))
+        if "report" in changes and changes["report"] is not None:
+            rep = _clean_report(changes["report"], data.get("report"))
+            if rep != data.get("report"):
+                data["report"] = rep
+                what.append("결함 보고서")
         if "exclude_files" in changes:
             files = sorted({str(f) for f in changes["exclude_files"] or []} - {"manifest.json", "result.json"})  # the capsule's identity always goes
             if files != data.get("exclude_files"):
@@ -775,7 +859,7 @@ def send_dispatch(services: Services, key: str, tenant: str, *, by: str) -> dict
         out = _dispatch_view(row)
     sev = SEVERITIES.get(out.get("severity"), "")
     _say(services, key, tenant, "test_team", "dev_team", "capsule_sent", f"{by}: 캡슐 전송 (심각도 {sev})" + (f" · {out['notes'][:300]}" if out.get("notes") else ""),
-         {"severity": out.get("severity"), "notes": out.get("notes"), "exclude_files": out.get("exclude_files"), "evidence": out.get("evidence"), "run": out.get("run")})
+         {"severity": out.get("severity"), "triage": out.get("triage"), "report_title": (out.get("report") or {}).get("title"), "notes": out.get("notes"), "exclude_files": out.get("exclude_files"), "evidence": out.get("evidence"), "run": out.get("run")})
     _step(services, key, tenant, "CapsuleSent", f"{by} · 심각도 {sev}")
     _evidence_once_sent(services, tenant, key, "capsule_sent")
     return out
@@ -1256,6 +1340,7 @@ def _summary(session, row: CapsuleRecord) -> dict:
         "sources": view["sources"],
         "kpi": {mode: codeflow.kpi(row.result.get(mode) or {}) for mode in ("local", "sil")},
         "headline": ((view["flow"] or {}).get("analyses") or [{}])[-1].get("headline"),
-        "dispatch": {k: (view["dispatch"] or {}).get(k) for k in ("state", "severity", "sent_by", "sent_at")} if view["dispatch"] else None,
+        "dispatch": ({**{k: (view["dispatch"] or {}).get(k) for k in ("state", "severity", "sent_by", "sent_at")}, "triage": ((view["dispatch"] or {}).get("triage") or {}).get("verdict")}
+                     if view["dispatch"] else None),
         "created_at": row.created_at.isoformat() if row.created_at else None,
     }

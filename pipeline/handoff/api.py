@@ -18,7 +18,7 @@ from handoff.resources import Services, Settings, build_services, object_key
 from handoff.report import markdown
 from handoff.chat import answer as case_chat
 from handoff.workflow import (MissingCapsule, NotWaiting, RejectedCapsule, add_carla_rerun, add_result, code, code_bundle, decide, get_capsule,
-                              list_audit, list_capsules, list_events, local_package, replay, rerun, run_capsule, run_sweep, delete_sweep, sweep_parameters, sweeps_view, send_dispatch, send_version, start_draft, submit,
+                              list_audit, list_capsules, list_events, local_package, replay, rerun, run_capsule, run_sweep, delete_sweep, sweep_parameters, sweeps_view, report_prefill, send_dispatch, send_version, start_draft, submit,
                               update_dispatch, upload_code, videos)
 from handoff import a2a as agents
 from handoff import videos as video_index
@@ -93,7 +93,9 @@ class DispatchBody(BaseModel):
     severity: str | None = None
     exclude_files: list[str] | None = None
     evidence: dict[str, bool] | None = None
-    run: dict | None = None
+    run: dict | None = None  # older clients: ignored
+    triage: dict | None = None
+    report: dict | None = None
 
 
 class SendBody(BaseModel):
@@ -259,6 +261,11 @@ def create_app(services: Services) -> FastAPI:
     def send_capsule(capsule_key: str, body: SendBody, x_tenant: str | None = Header(default=None)) -> dict:
         """전송: the capsule goes to the dev team's inbox."""
         return _step(lambda tenant: send_dispatch(services, capsule_key, tenant, by=body.by), x_tenant)
+
+    @app.get("/v1/capsules/{capsule_key}/report-prefill")
+    def capsule_report_prefill(capsule_key: str, x_tenant: str | None = Header(default=None)) -> dict:
+        """What the defect report can be filled with from the case's real data (marked auto-filled; empty where there is no data)."""
+        return _step(lambda tenant: report_prefill(services, capsule_key, tenant), x_tenant)
 
     @app.get("/v1/capsules/{capsule_key}/sweeps")
     def capsule_sweeps(capsule_key: str, x_tenant: str | None = Header(default=None)) -> dict:

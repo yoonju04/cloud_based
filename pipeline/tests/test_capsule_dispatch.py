@@ -264,3 +264,65 @@ def test_boundary_search_jobs_stay_out_of_the_main_job_list_but_can_be_listed_ap
     apart = client.get(f"/v1/carla/status?origin=sweep&capsule_key={key}").json()["jobs"]
     assert sorted(j["id"] for j in apart) == sorted(p["job_id"] for p in sw["points"])
     assert client.get(f"/v1/carla/jobs/{sw['points'][0]['job_id']}").status_code == 200  # still reachable by id (the sweep table links to it)
+
+
+def test_failure_verdict_and_defect_report_are_prefilled_from_real_data_saved_and_sent_with_the_capsule(client):
+    from handoff.workflow import process_one
+
+    job, _ = _failed_curve_job(client)
+    key = client.post(f"/v1/carla/jobs/{job['id']}/case?by=정윤주").json()["capsule_key"]
+    process_one(client.services)
+    pre = client.get(f"/v1/capsules/{key}/report-prefill").json()
+    cap = client.get(f"/v1/capsules/{key}").json()
+    sil, local = cap["result"]["sil"], cap["result"]["local"]
+    assert str(sil["contact_s"]) in pre["actual"] and str(sil["min_gap_m"]) in pre["actual"] and "FAIL" in pre["actual"]  # numbers of the stored run, nothing else
+    assert pre["repro"]["seed"] == "0" and pre["repro"]["version"] == "v1" and "curve_evasive" in pre["repro"]["scenario"] and pre["repro"]["simulator"] == sil["simulator"]
+    assert pre["frequency"] == "" and pre["auto"]["frequency"] is False and pre["auto"]["actual"] is True and pre["auto"]["repro"]["seed"] is True
+    view = client.get(f"/v1/capsules/{key}").json()
+    assert view["dispatch"].get("triage") is None and view["dispatch"].get("report") is None  # nothing is stored until the engineer saves
+
+    bad = client.patch(f"/v1/capsules/{key}/dispatch", json={"triage": {"verdict": "who_knows"}})
+    assert bad.status_code == 422
+    assert client.patch(f"/v1/capsules/{key}/dispatch", json={"report": {"title": "x" * 500}}).status_code == 422
+
+    report = {**{k: pre[k] for k in ("title", "expected", "actual", "frequency", "repro")}, "auto": pre["auto"]}
+    report["expected"] = "정지 차량 앞에서 멈춰야 해요"  # edited by the engineer
+    report["auto"] = {**report["auto"], "expected": False}
+    saved = client.patch(f"/v1/capsules/{key}/dispatch", json={"by": "정윤주", "notes": "곡선 진입 직후", "triage": {"verdict": "product_defect", "reason": "로컬은 통과, CARLA만 충돌"}, "report": report})
+    assert saved.status_code == 200, saved.text
+    d = saved.json()
+    assert d["triage"] == {"verdict": "product_defect", "reason": "로컬은 통과, CARLA만 충돌"} and d["report"]["expected"] == "정지 차량 앞에서 멈춰야 해요"
+    assert d["report"]["auto"]["expected"] is False and d["report"]["auto"]["actual"] is True and any("실패 판정" in h["what"] for h in d["history"])
+    listed = [c for c in client.get("/v1/capsules").json()["capsules"] if c["capsule_key"] == key][0]
+    assert listed["dispatch"]["state"] == "draft" and listed["dispatch"]["triage"] == "product_defect"
+
+    sent = client.post(f"/v1/capsules/{key}/dispatch/send", json={"by": "정윤주"}).json()
+    assert sent["state"] == "sent" and sent["triage"]["verdict"] == "product_defect" and sent["report"]["title"] == report["title"]
+    assert client.get(f"/v1/capsules/{key}").json()["dispatch"]["report"]["actual"] == pre["actual"]
+    assert client.patch(f"/v1/capsules/{key}/dispatch", json={"triage": {"verdict": "undecided"}}).status_code == 422  # locked after 전송
+    ev = [e for e in client.get("/v1/events").json()["events"] if e["step"] == "CapsuleSent" and e["capsule_key"] == key]
+    assert ev
+
+
+def test_a_capsule_saved_before_the_report_existed_still_loads_and_sends(client):
+    from handoff.db import CaseDispatchRecord
+    from handoff.workflow import process_one
+
+    job, _ = _failed_curve_job(client)
+    key = client.post(f"/v1/carla/jobs/{job['id']}/case").json()["capsule_key"]
+    process_one(client.services)
+    session = client.services.sessions()
+    try:  # an older row: no triage, no report, and the run settings that were dropped
+        row = session.get(CaseDispatchRecord, key)
+        data = {k: v for k, v in row.data.items() if k not in ("triage", "report")}
+        data["run"] = {"target": "both", "repeats": 4}
+        row.data = data
+        session.commit()
+    finally:
+        session.close()
+    assert client.get(f"/v1/capsules/{key}").json()["dispatch"]["state"] == "draft"
+    sent = client.post(f"/v1/capsules/{key}/dispatch/send", json={"by": "정윤주"})
+    assert sent.status_code == 200 and sent.json().get("triage") is None
+    out = client.post(f"/v1/capsules/{key}/run", json={"by": "전수빈", "target": "carla"})
+    assert out.status_code == 200
+    assert claim(client)["bundle"]["repeats"] == 1  # the old repeats setting is ignored

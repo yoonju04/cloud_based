@@ -1,6 +1,6 @@
 """Server side of the cross-simulator scenarios (handoff.xsim) for the CARLA job queue (handoff.carla_jobs).
 
-코드 인계 with a scene "xsim:<key>": the developer's controller.py (or .ipynb) is checked, predicted in the local Python world
+코드 인계 with a zip that carries its own scenario (package.json + controller.py + .xosc/.xodr): the controller is checked, predicted in the local Python world
 (kinematic bicycle, fresh sensor), and queued for the CARLA runner like any handover. After the CARLA run:
 * the job panel shows why it failed and, for sensor_race, the repeat table ("같은 조건 반복 실행 시 판정 불일치율");
 * "로컬 재현 패키지" turns that run into a capsule (handoff.xsim.package.make_capsule) and a zip that reproduces the same
@@ -13,30 +13,13 @@ import json
 
 from handoff.xsim import scenarios as S
 
-PREFIX = "xsim:"
 JOB_REPEATS = {"sensor_race": 8}  # repetitions per CARLA job; 8 x ~30-70 s fits the runner's 900 s job limit
 KIND_TEXT = {"dynamics": "차량 동역학 모델 차이 (esmini/로컬: 운동학 자전거 모델, CARLA: PhysX 타이어)",
-             "timing": "센서 스레드 타이밍 (로컬: 항상 이번 틱 값, CARLA: 센서 콜백 스레드가 따로 전달)"}
-
-
-def key_of(run_id: str) -> str | None:
-    if run_id.startswith(PREFIX) and S.is_xsim(run_id[len(PREFIX):]):
-        return run_id[len(PREFIX):]
-    return None
+             "nondeterminism": "센서 스레드 타이밍 (로컬: 항상 이번 틱 값, CARLA: 센서 콜백 스레드가 따로 전달)"}
 
 
 def path_of(key: str) -> str:
     return f"xsim/{key}/controller.py"
-
-
-def scenes() -> list[dict]:
-    out = []
-    for key in S.BUILDERS:
-        sc = S.build(key, None)
-        out.append({"run_id": PREFIX + key, "scenario": key, "seed": 0, "simulator": "carla", "xsim": True, "title": sc.title,
-                    "kind": sc.kind, "kind_text": KIND_TEXT.get(sc.kind, sc.kind), "value": sc.value, "value_label": sc.value_label,
-                    "repeats": JOB_REPEATS.get(key, 1)})
-    return out
 
 
 def read_controller(filename: str, content: str) -> tuple[str, str, str]:
@@ -81,22 +64,73 @@ def _verdict(r: dict) -> str:
 
 
 def summary(run: dict) -> dict:
-    """What the job panel shows for an xsim run (kept in the job row)."""
+    """Internal numbers of an xsim run (used for the analysis lines and details())."""
     x = run.get("xsim") or {}
     reps = x.get("repeats") or {}
-    rows = []
-    for q in reps.get("runs") or []:
-        lags = q.get("sensor_lags") or []
-        rows.append({k: q.get(k) for k in ("rep", "verdict", "contact_s", "fail_reason", "min_gap_m", "stop_gap_m", "brake_request_s", "stale_reads", "wall_s")}
-                    | {"reads": len(lags), "max_lag": max(lags) if lags else None,
-                       "gpu_pct": ((q.get("load") or {}).get("gpu_util_pct") or {}).get("mean"),
-                       "cpu_pct": ((q.get("load") or {}).get("cpu_pct") or {}).get("mean")})
     sc = S.build(run["scenario"], run.get("value"))
     return {"key": run["scenario"], "kind": sc.kind, "kind_text": KIND_TEXT.get(sc.kind), "fail_reason": run.get("fail_reason"),
             "max_lateral_accel_mps2": x.get("max_lateral_accel_mps2"), "stale_reads": x.get("stale_reads"), "stop_gap_m": x.get("stop_gap_m"),
-            "featured_rep": x.get("featured_rep"),
-            "repeats": {k: reps.get(k) for k in ("n", "fail", "pass", "fail_rate", "disagreement_rate", "label", "spread", "settings")} | {"runs": rows}
-            if reps else None}
+            "featured_rep": x.get("featured_rep"), "repeats": reps or None}
+
+
+def _metric(label: str, value, unit: str = "") -> dict | None:
+    return None if value is None else {"label": label, "value": value, "unit": unit}
+
+
+def details(run: dict) -> dict:
+    """The generic result block the web renders for any scenario: fail type and reason, metrics, optional repeats table."""
+    s = summary(run)
+    metrics = [m for m in (_metric("실패 유형", s["kind_text"]), _metric("최대 횡가속도", s["max_lateral_accel_mps2"], "m/s²"),
+                           _metric("이번 틱이 아닌 센서 값을 읽은 횟수", s["stale_reads"], "번"), _metric("정지 위치 앞차까지", s["stop_gap_m"], "m")) if m]
+    out = {"fail_reason": run.get("fail_reason"), "metrics": metrics, "repeats": None,
+           "local_package": {"create": True, "label": "로컬 재현 패키지 (이 CARLA 실행에서 뽑은 조건으로 esmini에서도 같은 실패)"}}
+    reps = s["repeats"]
+    if reps and (reps.get("n") or 0) > 1:
+        cols = [("verdict", "판정", ""), ("contact_s", "충돌", "초"), ("min_gap_m", "최소 간격", "m"), ("brake_request_s", "제동 요청", "초"),
+                ("stale_reads", "늦은 센서 읽기", "번"), ("gpu_pct", "GPU", "%"), ("cpu_pct", "CPU", "%"), ("wall_s", "실행", "초")]
+        rows = []
+        for q in reps.get("runs") or []:
+            load = q.get("load") or {}
+            row = {k: q.get(k) for k in ("verdict", "contact_s", "min_gap_m", "brake_request_s", "stale_reads", "wall_s")}
+            row.update(rep=q.get("rep"), gpu_pct=(load.get("gpu_util_pct") or {}).get("mean"), cpu_pct=(load.get("cpu_pct") or {}).get("mean"))
+            rows.append(row)
+        sp = reps.get("spread") or {}
+        out["repeats"] = {"label": reps.get("label"), "n": reps.get("n"), "fail": reps.get("fail"), "pass": reps.get("pass"),
+                          "disagreement_rate": reps.get("disagreement_rate"), "featured": s["featured_rep"],
+                          "columns": [{"key": k, "label": l, "unit": u} for k, l, u in cols], "rows": rows,
+                          "spread": [m for m in (_metric("최소 간격 차이", sp.get("min_gap_spread_cm"), "cm"),
+                                                 _metric("위치 차이 최대 (1번 실행 대비)", sp.get("max_ds_vs_run1_cm"), "cm"),
+                                                 _metric("끝 위치 차이", sp.get("final_s_spread_cm"), "cm")) if m],
+                          "note": "같은 코드·맵·출발 위치, 동기 모드 dt 0.05 s, 자동 주행 차·난수 없음. 실행별 원인은 단정하지 않고 읽은 센서 값의 지연과 PC 부하만 기록해요."}
+    return out
+
+
+def read_zip(blob: bytes) -> tuple[str, str, str]:
+    """An uploaded zip that carries its own scenario: package.json names a registered scenario, controller.py is the code."""
+    import io
+    import zipfile
+
+    from handoff.upload import UploadError
+
+    try:
+        z = zipfile.ZipFile(io.BytesIO(blob))
+    except zipfile.BadZipFile:
+        raise UploadError("zip 파일을 열 수 없어요") from None
+    names = z.namelist()
+    pkg = next((n for n in names if n.split("/")[-1] == "package.json" and n.count("/") <= 1), None)
+    if pkg is None:
+        raise UploadError("zip 안에 package.json(시나리오 정보)이 없어요")
+    root = pkg[: -len("package.json")]
+    try:
+        key = json.loads(z.read(pkg)).get("scenario")
+    except ValueError:
+        raise UploadError("package.json을 읽을 수 없어요") from None
+    if not S.is_xsim(key):
+        raise UploadError(f"서버에 등록되지 않은 시나리오예요 ({key})")
+    if root + "controller.py" not in names:
+        raise UploadError("zip 안에 controller.py가 없어요")
+    name, kind, source = read_controller("controller.py", z.read(root + "controller.py").decode("utf-8"))
+    return key, root.rstrip("/") or "upload", source
 
 
 def analysis(job: dict, run: dict, r: dict) -> list[str]:
@@ -148,6 +182,19 @@ def capsule_view(cap: dict) -> dict:
     return out
 
 
+def capsule_lines(v: dict) -> list[str]:
+    out = [v.get("explain") or ""]
+    if v.get("vehicle") and v.get("fit"):
+        x, f = v["vehicle"], v["fit"]
+        out.append(f"코너링 강성 앞 {round(x['c_front'])} / 뒤 {round(x['c_rear'])} N/rad · 조향 이득 {x['steer_gain']:.3f} · 그립 {x['mu']:.3f} · 맞춤 오차 {f['rms_before']} → {f['rms_after']}")
+    if v.get("race"):
+        r = v["race"]
+        lo = r.get("longitudinal") or {}
+        out.append(f"재생할 센서 타이밍: {r['reads']}번 읽기 중 {r['stale_reads']}번 늦은 값 (CARLA 기록 그대로, 무작위 아님) · 브레이크 지연 {lo.get('brake_dead_s')} s, "
+                   f"시정수 {lo.get('brake_tau_s')} s, 최대 감속 {lo.get('max_decel')} m/s²")
+    return [x for x in out if x]
+
+
 def package(services, tenant: str, job: dict) -> tuple[str, bytes]:
     from handoff.xsim.package import build_zip
 
@@ -156,9 +203,3 @@ def package(services, tenant: str, job: dict) -> tuple[str, bytes]:
     source = (job.get("overrides") or {}).get(path_of(job["scenario"])) or S.demo_source(job["scenario"], "v1")
     name = f"xsim_{job['scenario']}_capsule_{job['id']}.zip"
     return name, build_zip(job["scenario"], job["value"], source, capsule=cap, label=f"CARLA 작업 {job['id']} · {job.get('filename') or 'controller.py'}")
-
-
-def dev_package(key: str) -> tuple[str, bytes]:
-    from handoff.xsim.package import build_zip
-
-    return f"xsim_{key}_dev.zip", build_zip(key, None, S.demo_source(key, "v1"), label="개발팀 v1 코드 + esmini 시나리오 (보통 로컬 조건)")

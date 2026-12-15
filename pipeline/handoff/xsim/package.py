@@ -127,7 +127,10 @@ def build_zip(key: str, value: float | None, controller: str, *, capsule: dict |
         z.writestr(f"{root}/scenario/{key}.xosc", xosc(sc, road, f"{key}.xodr"))
         z.writestr(f"{root}/controller.py", controller)
         for f in ("run_local.py", "run_windows.ps1", "run.sh"):
-            z.writestr(f"{root}/{f}", (HERE / "pkg_template" / f).read_text(encoding="utf-8"))
+            text = (HERE / "pkg_template" / f).read_text(encoding="utf-8")
+            if f.endswith(".ps1"):
+                text = "\ufeff" + text.replace("\r\n", "\n").replace("\n", "\r\n")  # Windows PowerShell 5.1 reads UTF-8 only with a BOM
+            z.writestr(f"{root}/{f}", text)
         z.writestr(f"{root}/package.json", json.dumps({"scenario": key, "value": sc.value, "title": sc.title, "value_label": sc.value_label,
                                                        "label": label, "kind": sc.kind}, ensure_ascii=False, indent=1))
         if capsule is not None:

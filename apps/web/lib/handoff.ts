@@ -170,7 +170,7 @@ export type SimpheraRun = {
 };
 
 export const TEAM: Record<"dev" | "test", string> = { dev: "개발팀", test: "테스트팀" };
-export const SCENARIO_TITLE: Record<string, string> = { cut_in: "끼어든 차가 급제동", hidden_stopped_car: "앞차에 가려진 정지 차량", curve_evasive: "곡선 회피 조향 (동역학 모델 차이)", sensor_race: "센서 스레드 경쟁 (반복 실행 판정 불일치)" };
+export const SCENARIO_TITLE: Record<string, string> = { cut_in: "끼어든 차가 급제동", hidden_stopped_car: "앞차에 가려진 정지 차량" };
 
 /** "내 차례" or "○○팀 차례" for a stage owner. */
 export function turnLabel(turn: "dev" | "test" | null | undefined, role: "dev" | "test") {

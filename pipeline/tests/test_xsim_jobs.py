@@ -12,6 +12,7 @@ from pathlib import Path
 
 from handoff import videos
 from handoff.xsim import scenarios as S
+from handoff.xsim.package import build_zip
 
 from test_carla_jobs import AUTH, INDEX, claim, client  # noqa: F401  (fixture)
 
@@ -29,35 +30,32 @@ def xsim_result(bundle: dict) -> dict:
     return run
 
 
-def test_xsim_scenes_dev_package_and_demo_files(client):
-    scenes = {s["run_id"]: s for s in client.get("/v1/handovers/scenes").json()["scenes"]}
-    assert {"xsim:curve_evasive", "xsim:sensor_race", "cut_in_carla_sil"} <= set(scenes)
-    z = client.get("/v1/xsim/curve_evasive/package")
-    assert z.status_code == 200 and "controller.py" in " ".join(zipfile.ZipFile(io.BytesIO(z.content)).namelist())
-    assert "for_frame" in client.get("/v1/xsim/sensor_race/demo/fix").text
-    assert client.get("/v1/xsim/nope/package").status_code == 404
-
-
 def test_xsim_handover_runs_in_carla_then_becomes_a_local_reproduction_package(client):
     v1 = S.demo_source("sensor_race", "v1")
-    job = client.post("/v1/handovers", json={"by": "전수빈", "run_id": "xsim:sensor_race", "filename": "sensor_race_v1.py", "content": v1}).json()
+    blob = build_zip("sensor_race", None, v1)
+    job = client.post("/v1/handovers", json={"by": "전수빈", "run_id": "cut_in_carla_sil", "filename": "sensor_race_v1.zip",
+                                             "content": base64.b64encode(blob).decode(), "encoding": "base64"}).json()
     assert job["state"] == "queued" and job["baseline"] and job["predicted"]["verdict"] == "PASS" and job["xsim_key"] == "sensor_race"
     got = claim(client)
     assert got["bundle"]["repeats"] == 8 and list(got["bundle"]["overrides"]) == ["xsim/sensor_race/controller.py"]
     done = client.post(f"/v1/runner/jobs/{job['id']}/result", json={"runner_id": "pc-1", "run": xsim_result(got["bundle"])}, headers=AUTH).json()
     assert done["state"] == "done" and done["result"]["verdict"] == "FAIL", done["message"]
-    assert done["xsim"]["repeats"]["label"] == "같은 조건 반복 실행 시 판정 불일치율" and len(done["xsim"]["repeats"]["runs"]) == 5
+    rp = done["details"]["repeats"]
+    assert rp["label"] == "같은 조건 반복 실행 시 판정 불일치율" and len(rp["rows"]) == 5 and rp["columns"][0]["key"] == "verdict"
+    assert any(m["label"] == "실패 유형" for m in done["details"]["metrics"])
     assert any("판정 불일치율" in line for line in done["analysis"]) and "반복 5번" in done["message"]
     assert client.post(f"/v1/carla/jobs/{job['id']}/case").status_code == 409
 
-    cap = client.post(f"/v1/carla/jobs/{job['id']}/xsim-capsule").json()
+    cap = client.post(f"/v1/carla/jobs/{job['id']}/local-package").json()
     assert cap["race"]["stale_reads"] > 0
-    z = zipfile.ZipFile(io.BytesIO(client.get(f"/v1/carla/jobs/{job['id']}/xsim-package").content))
+    assert client.get(f"/v1/carla/jobs/{job['id']}").json()["local_package"]["lines"]
+    z = zipfile.ZipFile(io.BytesIO(client.get(f"/v1/carla/jobs/{job['id']}/local-package").content))
     root = z.namelist()[0].split("/")[0]
     capsule = json.loads(z.read(f"{root}/capsule.json"))
     assert capsule["race"]["sensor_lags"] and z.read(f"{root}/controller.py").decode() == v1
 
 
 def test_xsim_handover_rejects_code_without_controller(client):
-    bad = client.post("/v1/handovers", json={"by": "전수빈", "run_id": "xsim:curve_evasive", "filename": "x.py", "content": "print(1)\n"})
+    blob = build_zip("curve_evasive", None, "print(1)\n")
+    bad = client.post("/v1/handovers", json={"by": "전수빈", "run_id": "cut_in_carla_sil", "filename": "x.zip", "content": base64.b64encode(blob).decode(), "encoding": "base64"})
     assert bad.status_code == 422 and "Controller" in bad.json()["detail"]

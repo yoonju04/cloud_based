@@ -294,8 +294,9 @@ def handover_xsim(services, tenant: str, *, by: str, key: str, filename: str, co
     """코드 인계 for a cross-simulator scenario (handoff.xsim): the controller file is the whole code."""
     from handoff.xsim import service as xsim
 
-    name, kind, source = xsim.read_controller(filename, content)
-    extra = xsim.handover_extra(key, name, kind, source)
+    _, _, source = xsim.read_controller("controller.py", content)
+    extra = xsim.handover_extra(key, filename, "zip", source)
+    extra["title"] = xsim.S.build(key, None).title
     return enqueue(services, tenant, origin="handover", scenario=key, value=xsim.S.DEFAULT_VALUE.get(key), seed=0,
                    overrides={xsim.path_of(key): source}, by=by, extra=extra)
 
@@ -342,7 +343,7 @@ def complete(services, tenant: str, job_id: str, runner_id: str, run: dict) -> d
     if job.get("xsim_key"):
         from handoff.xsim import service as xsim
 
-        lines, xs = xsim.analysis(job, run, result), xsim.summary(run)
+        lines, xs = xsim.analysis(job, run, result), xsim.details(run)
     else:
         lines = analysis(job, run, result)
     session = _session(services, tenant)
@@ -352,11 +353,11 @@ def complete(services, tenant: str, job_id: str, runner_id: str, run: dict) -> d
         data.update(result=result, analysis=lines, video={k: video.get(k) for k in ("id", "url", "simulator_label", "duration_s", "bytes", "object_key", "t0")},
                     wall_s=(run.get("recording") or {}).get("wall_s"), server_version=(run.get("recording") or {}).get("server_version"),
                     town=(run.get("recording") or {}).get("town"), case_note=case_note,
-                    adapter=carla.stamp(str(run.get("simulator") or "")).model_dump(), xsim=xs)
+                    adapter=carla.stamp(str(run.get("simulator") or "")).model_dump(), details=xs)
         row.data = data
         row.state, row.progress, row.finished_at, row.updated_at = "done", 1.0, _now(), _now()
         row.message = (f"완료: FAIL · {result['contact_s']}초 충돌" if result["verdict"] == "FAIL" else f"완료: PASS · 최소 간격 {result['min_gap_m']} m")
-        if xs and xs.get("repeats") and (xs["repeats"].get("n") or 0) > 1:
+        if xs and xs.get("repeats"):
             rp = xs["repeats"]
             row.message += f" · 반복 {rp['n']}번 중 FAIL {rp['fail']}번 (판정 불일치율 {round(100 * rp['disagreement_rate'], 1)}%)"
         _log(row, row.message + (f" · {case_note}" if case_note else ""), who="server")
@@ -447,8 +448,8 @@ def view(row: CarlaJobRecord) -> dict:
             "predicted": d.get("predicted"), "baseline": d.get("baseline", not d.get("overrides")), "result": d.get("result"),
             "analysis": d.get("analysis") or [], "video": d.get("video"), "log": d.get("log") or [], "case_key": d.get("case_key"),
             "case_note": d.get("case_note"), "wall_s": d.get("wall_s"), "server_version": d.get("server_version"), "town": d.get("town"),
-            "overrides": d.get("overrides") or {}, "adapter": d.get("adapter"), "xsim_key": d.get("xsim_key"), "xsim": d.get("xsim"),
-            "xsim_capsule": d.get("xsim_capsule")}
+            "overrides": d.get("overrides") or {}, "adapter": d.get("adapter"), "xsim_key": d.get("xsim_key"), "title": d.get("title"), "details": d.get("details"),
+            "local_package": d.get("local_package")}
 
 
 def status(services, tenant: str, *, capsule_key: str | None = None, limit: int = 12) -> dict:
@@ -500,7 +501,7 @@ def open_case(services, tenant: str, job_id: str) -> dict:
     if job["state"] != "done" or (job["result"] or {}).get("verdict") != "FAIL":
         raise JobError("CARLA에서 FAIL한 실행만 케이스로 열 수 있어요")
     if job.get("xsim_key"):
-        raise JobError("이 장면은 케이스 대신 '로컬 재현 패키지'로 이어져요")
+        raise JobError("이 작업은 케이스 대신 '로컬 재현 패키지'로 이어져요")
     if not job["baseline"]:
         raise JobError("케이스는 저장소 기준 코드(v1)로 돌린 실행만 열 수 있어요. 바뀐 코드는 케이스 안에서 새 버전으로 보내 주세요")
     if job["case_key"]:
@@ -553,6 +554,7 @@ class Handover(BaseModel):
     run_id: str = Field(min_length=1, max_length=128)
     filename: str = Field(min_length=1, max_length=200)
     content: str
+    encoding: str = "text"  # "base64" for a .zip
 
 
 def router(services, runs: Callable[[], dict[str, Path]]):
@@ -627,7 +629,7 @@ def router(services, runs: Callable[[], dict[str, Path]]):
 
     @api.get("/v1/handovers/scenes")
     def handover_scenes() -> dict:
-        scenes = xsim.scenes()
+        scenes = []
         for run_id, path in runs().items():
             record = json.loads(path.read_text(encoding="utf-8"))
             scenes.append({"run_id": run_id, "scenario": record.get("scenario"), "seed": record.get("seed"), "simulator": record.get("simulator")})
@@ -635,11 +637,12 @@ def router(services, runs: Callable[[], dict[str, Path]]):
 
     @api.post("/v1/handovers")
     def new_handover(body: Handover, x_tenant: str | None = Header(default=None)) -> dict:
-        key = xsim.key_of(body.run_id)
-        if key:
+        if body.filename.lower().endswith(".zip"):  # a zip that carries its own scenario (package.json + controller.py)
             try:
-                return handover_xsim(services, tenant_of(x_tenant), by=body.by, key=key, filename=body.filename, content=body.content)
-            except UploadError as exc:
+                blob = base64.b64decode(body.content, validate=True) if body.encoding == "base64" else body.content.encode("latin-1")
+                key, name, source = xsim.read_zip(blob)
+                return handover_xsim(services, tenant_of(x_tenant), by=body.by, key=key, filename=body.filename, content=source)
+            except (UploadError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
         path = runs().get(body.run_id)
         if path is None:
@@ -652,28 +655,16 @@ def router(services, runs: Callable[[], dict[str, Path]]):
     def zip_response(name: str, blob: bytes) -> Response:
         return Response(blob, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
 
-    @api.get("/v1/xsim/{key}/package")
-    def xsim_dev_package(key: str) -> Response:
-        if not xsim.S.is_xsim(key):
-            raise HTTPException(status_code=404, detail="없는 장면이에요")
-        return zip_response(*xsim.dev_package(key))
-
-    @api.get("/v1/xsim/{key}/demo/{which}")
-    def xsim_demo(key: str, which: str) -> PlainTextResponse:
-        if not xsim.S.is_xsim(key) or which not in ("v1", "fix"):
-            raise HTTPException(status_code=404, detail="없는 파일이에요")
-        return PlainTextResponse(xsim.S.demo_source(key, which), headers={"Content-Disposition": f'attachment; filename="{key}_{which}.py"'})
-
     def xsim_job(tenant: str, job_id: str) -> dict:
         job = get_job(services, tenant, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="없는 작업이에요")
         if not job.get("xsim_key") or job["state"] != "done":
-            raise HTTPException(status_code=409, detail="CARLA에서 끝난 교차 시뮬레이터 장면 작업만 패키지로 만들 수 있어요")
+            raise HTTPException(status_code=409, detail="이 작업에는 로컬 재현 패키지가 없어요 (zip으로 인계한 시나리오의 끝난 작업만)")
         return job
 
-    @api.post("/v1/carla/jobs/{job_id}/xsim-capsule")
-    def xsim_capsule(job_id: str, x_tenant: str | None = Header(default=None)) -> dict:
+    @api.post("/v1/carla/jobs/{job_id}/local-package")
+    def job_local_package_create(job_id: str, x_tenant: str | None = Header(default=None)) -> dict:
         tenant = tenant_of(x_tenant)
         job = xsim_job(tenant, job_id)
         if (job.get("result") or {}).get("verdict") != "FAIL":
@@ -683,7 +674,7 @@ def router(services, runs: Callable[[], dict[str, Path]]):
         try:
             row = session.get(CarlaJobRecord, job_id)
             data = dict(row.data or {})
-            data["xsim_capsule"] = view_
+            data["local_package"] = {"lines": xsim.capsule_lines(view_), "download": f"/v1/carla/jobs/{job_id}/local-package"}
             row.data = data
             _log(row, "로컬 재현 패키지를 만들었어요 (이 CARLA 실행에서 뽑은 조건)")
             session.commit()
@@ -691,8 +682,8 @@ def router(services, runs: Callable[[], dict[str, Path]]):
             session.close()
         return view_
 
-    @api.get("/v1/carla/jobs/{job_id}/xsim-package")
-    def xsim_package(job_id: str, x_tenant: str | None = Header(default=None)) -> Response:
+    @api.get("/v1/carla/jobs/{job_id}/local-package")
+    def job_local_package(job_id: str, x_tenant: str | None = Header(default=None)) -> Response:
         tenant = tenant_of(x_tenant)
         return zip_response(*xsim.package(services, tenant, xsim_job(tenant, job_id)))
 

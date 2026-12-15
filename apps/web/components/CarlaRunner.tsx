@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { SCENARIO_TITLE, call, formatTime } from "../lib/handoff";
-import { XsimPanel, type XsimCapsule, type XsimSummary } from "./XsimPanel";
+import { ResultDetails, type LocalPackageData, type ResultDetailsData } from "./ResultDetails";
 
 /** The CARLA job queue (handoff.carla_jobs): runner status, jobs, and each real CARLA result. */
 export type CarlaResult = { verdict: "PASS" | "FAIL"; contact_s: number | null; contact_speed_mps: number | null; min_gap_m: number | null; min_ttc_s: number | null; brake_request_s: number | null; ticks: number };
@@ -14,7 +14,7 @@ export type CarlaJob = {
   changed: { path: string; constants: { name: string; from: string; to: string }[] }[]; predicted: { verdict: string; contact_s: number | null; min_gap_m: number | null } | null;
   baseline: boolean; result: CarlaResult | null; analysis: string[]; video: { id: string; url: string; simulator_label: string; duration_s: number } | null;
   log: { at: string; who: string; text: string }[]; case_key: string | null; case_note: string | null; wall_s: number | null; server_version: string | null; town: string | null;
-  xsim_key?: string | null; xsim?: XsimSummary | null; xsim_capsule?: XsimCapsule | null;
+  xsim_key?: string | null; title?: string | null; details?: ResultDetailsData | null; local_package?: LocalPackageData | null;
 };
 export type CarlaStatus = {
   label: string; token_configured: boolean; online: boolean; queued: number; jobs: CarlaJob[];
@@ -92,7 +92,7 @@ export function JobCard({ job, open, onChange }: { job: CarlaJob; open?: boolean
     <details className={"cr-job " + job.state} open={open} data-testid={"carla-job-" + job.state}>
       <summary>
         <span className={"s-pill " + TONE[job.state]}>{job.state_label}{job.state === "running" ? " " + Math.round(job.progress * 100) + "%" : ""}</span>
-        <b>{SCENARIO_TITLE[job.scenario] ?? job.scenario}</b>
+        <b>{job.title ?? SCENARIO_TITLE[job.scenario] ?? job.scenario}</b>
         <span className="mono faint">{what}</span>
         {r && <span className={"s-pill " + (r.verdict === "PASS" ? "success" : "danger")}>{verdictText(r)}</span>}
         <span className="faint">{job.by} · {formatTime(job.created_at)}{job.total_s != null ? " · 인계→결과 " + job.total_s + "초" : ""}</span>
@@ -123,14 +123,14 @@ export function JobCard({ job, open, onChange }: { job: CarlaJob; open?: boolean
               {job.case_note && <p className="faint">{job.case_note}</p>}
               {job.case_key ? (
                 <button className="s-btn small" onClick={() => router.push("/cases/" + job.case_key)}>케이스 보기 ({job.case_key})</button>
-              ) : r.verdict === "FAIL" && job.origin === "handover" && job.baseline && !job.xsim_key ? (
+              ) : r.verdict === "FAIL" && job.origin === "handover" && job.baseline && !job.details ? (
                 <button className="s-btn primary small" data-testid="carla-open-case" disabled={busy} onClick={openCase}>{busy ? "여는 중…" : "케이스로 열기 (AI 분석 → 개발팀)"}</button>
               ) : null}
               {error && <p className="s-error">{error}</p>}
             </div>
           </div>
         )}
-        {r && job.xsim && <XsimPanel job={job} onChange={onChange} />}
+        {r && job.details && <ResultDetails jobId={job.id} details={job.details} pkg={job.local_package} failed={r.verdict === "FAIL"} onChange={onChange} />}
         <details className="cr-log">
           <summary>실행 로그 ({job.log.length}줄)</summary>
           <pre className="s-pre">{job.log.map((l) => formatTime(l.at) + "  [" + (l.who === "runner" ? "실행기" : "서버") + "] " + l.text).join("\n")}</pre>

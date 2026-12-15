@@ -55,9 +55,12 @@ def record(bundle: dict, out: Path, *, repeats: int | None = None, video: bool =
         rep_dir = out / f"rep{i:02d}"
         t0 = time.time()
         world = CarlaXWorld(sc, frames_dir=rep_dir if video else None)
-        server, town = world.client.get_server_version(), world.world.get_map().name
-        with LoadSampler() as load:
-            result = run(sc, world, source, seed=int(bundle.get("seed", 0)), code_label=bundle.get("label") or "")
+        try:
+            server, town = world.client.get_server_version(), world.world.get_map().name
+            with LoadSampler() as load:
+                result = run(sc, world, source, seed=int(bundle.get("seed", 0)), code_label=bundle.get("label") or "")
+        finally:
+            world.close()  # run() closes too; this covers a failure before or inside it (close is idempotent)
         result["frames"] = world.frames
         result["load"] = load.summary()
         result["wall_s"] = round(time.time() - t0, 1)

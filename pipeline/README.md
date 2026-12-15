@@ -307,3 +307,21 @@ The case page walks six stages, each with its owner team, "내 차례", and a �
 API: `POST /v1/capsules/{key}/versions`, `POST /v1/capsules/{key}/reruns`, `POST /v1/capsules/{key}/reruns/carla`,
 `GET /v1/capsules/{key}/replay`, `GET /v1/capsules/{key}/code`, `GET /v1/capsules/{key}/bundle`. The flow lives in the
 `case_flows` table (created by `init_db`, row-level security like the other tables).
+
+
+## A2A between the team agents, and the local esmini package (workflow-v2)
+
+`handoff/a2a.py`: two agents with Agent Cards and JSON-RPC 2.0 endpoints (Google A2A concepts, minimal).
+
+| Endpoint | What |
+| --- | --- |
+| `GET /v1/a2a/agents`, `GET /v1/a2a/{test,dev}/.well-known/agent.json` | Agent Cards (name, description, skills) |
+| `POST /v1/a2a/test` | test-team agent, skill `request_evidence` (case, version or code_sha, window around contact/brake request, signals) |
+| `POST /v1/a2a/dev` | dev-team agent, skill `explain_change` (case, from/to version or an uploaded file) |
+| `GET /v1/capsules/{key}/a2a/tasks` | the stored exchanges of a case (JSON-RPC request + response as sent) |
+| `GET /v1/a2a/tasks/{id}/artifacts/{name}` | trace_excerpt.csv / trace_excerpt.json / changes.diff |
+
+Methods: `tasks/send` (skill in a `data` part) and `tasks/get`. Answers are built from the stored records by code: every claim in the Korean summary cites the record file and the field or tick row it came from. The workflow sends them itself: a case opens or a rerun fails -> the dev agent asks the test agent for evidence; a version is sent or a file uploaded -> the test agent asks the dev agent to explain the change. The case page shows them in the A2A panel (plain Korean view, artifact links, raw JSON).
+
+`handoff/localpkg.py`: `GET /v1/capsules/{key}/local-package?version=v1[&variant=suggestion|upload:<id>]` returns a zip with the scenario (.xosc + .xodr), the stack code of that version with the edit written in, the fidelity runner, `sil_eval.py` (= `handoff/kpi_eval.py`, the shared PASS/FAIL, min gap, min TTC), `run.sh` / `run_windows.ps1` (fetch esmini v3.12.1 from its GitHub release when missing), `requirements.txt` and a Korean README. The case page has the download buttons in stage 3 (AI 분석) and stage 4 (개발팀 수정).
+

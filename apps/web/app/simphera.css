@@ -317,6 +317,48 @@
 .up-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .up-err { border-left: 4px solid var(--s-danger); background: var(--s-danger-bg); padding: 8px 10px; border-radius: 4px; margin-top: 10px; }
 
+/* A2A tasks (components/A2APanel.tsx) and the local esmini package (components/LocalPackage.tsx) */
+.a2a-cards { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.a2a-cards a { text-decoration: none; }
+.a2a-list { max-height: 900px; }
+.a2a-task { padding: 10px 14px; }
+.a2a-plain { display: grid; grid-template-columns: 64px 1fr; gap: 6px 10px; margin: 8px 0 4px; font-size: 13px; }
+.a2a-k { color: var(--s-faint); font-size: 12px; padding-top: 2px; }
+.a2a-claims { margin: 0; padding-left: 20px; }
+.a2a-claims li { margin-bottom: 3px; }
+.a2a-src { display: inline-block; font-family: var(--mono); font-size: 11px; color: var(--s-accent); background: var(--s-accent-bg); border-radius: 3px; padding: 0 5px; margin-left: 2px; }
+.a2a-files { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.a2a-files a { text-decoration: none; }
+.warning-t { color: var(--s-warning); }
+.lp-more { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--s-line); }
+.lp-more summary { cursor: pointer; color: var(--s-muted); font-size: 13px; }
+.lp-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.lp-btns a { text-decoration: none; }
+.a2a-task pre { max-height: 420px; overflow: auto; }
+
+/* CARLA runner panel + 코드 인계 (components/CarlaRunner.tsx, Handover.tsx) */
+.cr { margin-bottom: 18px; }
+.cr-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
+.cr-form { display: flex; gap: 12px; align-items: center; margin: 12px 0 4px; flex-wrap: wrap; }
+.cr-form select { margin-left: 6px; padding: 6px 8px; }
+.cr-job { border: 1px solid var(--s-border, #dfe3ea); border-radius: 8px; margin-top: 10px; background: #fff; }
+.cr-job.running { border-color: var(--s-accent, #2563eb); }
+.cr-job.failed { border-color: var(--s-danger, #c0392b); }
+.cr-job > summary { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 12px; cursor: pointer; }
+.cr-body { padding: 0 12px 12px; }
+.cr-progress { height: 8px; background: #eef1f5; border-radius: 4px; overflow: hidden; }
+.cr-progress > div { height: 100%; background: var(--s-accent, #2563eb); transition: width .5s; }
+.cr-result { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; margin-top: 8px; }
+.cr-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.cr-kpis > div { background: #f6f8fb; border-radius: 6px; padding: 6px 8px; }
+.cr-kpis p { margin: 0; font-size: 11px; color: #667; }
+.cr-kpis b { font-size: 15px; }
+.cr-kpis b.ok { color: var(--s-success, #1e8e3e); }
+.cr-kpis b.bad { color: var(--s-danger, #c0392b); }
+.cr-analysis { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.5; }
+.cr-log { margin-top: 8px; }
+.cr-log pre { max-height: 220px; overflow: auto; font-size: 12px; }
+
 /* Case page: tabs, code files with downloads, docked agent panel */
 .cs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
 .cs-main { min-width: 0; }
@@ -453,3 +495,95 @@ body.agent-open .sim { padding-right: 400px; }
 .rs-did { font-size: 12px; color: var(--s-faint); }
 .rs-got { font-weight: 600; margin: 1px 0; }
 .rs-so { font-size: 13px; color: var(--s-muted); }
+
+/* Simulator Adapter Layer page (/adapters) */
+.ad-diagram { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+.ad-sims { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.ad-sim { border: 1.5px solid var(--s-accent); border-radius: 6px; padding: 12px 14px; background: #fff; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.ad-sim.off { border-style: dashed; border-color: #a9b1bd; background: #fafafa; }
+.ad-sim-name { font-weight: 600; font-size: 15px; color: var(--s-ink); }
+.ad-sim.on .ad-sim-name { color: var(--s-accent); }
+.ad-sim-tag { font-size: 12px; color: var(--s-muted); }
+.ad-live { min-height: 18px; }
+.ad-internal { padding: 2px 2px 0; }
+.ad-arrow { text-align: center; color: var(--s-faint); font-size: 13px; line-height: 1; }
+.ad-layer { border: 1.5px solid var(--s-accent); border-radius: 6px; background: var(--s-accent-bg); padding: 12px 14px; }
+.ad-layer-title { font-weight: 600; color: var(--s-accent); margin-bottom: 8px; text-align: center; }
+.ad-chips { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.ad-chip { background: #fff; border: 1px solid var(--s-line); border-radius: 5px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; }
+.ad-chip b { font-size: 13px; color: var(--s-ink); }
+.ad-chip span { color: var(--s-muted); }
+.ad-block { border-radius: 6px; padding: 12px 14px; display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center; }
+.ad-block span { font-size: 12.5px; }
+.ad-block.capsule { background: var(--s-nav); color: #fff; }
+.ad-block.capsule span { color: var(--s-nav-ink); }
+.ad-block.platform { background: var(--s-success-bg); color: var(--s-success); border: 1px solid #b7dcc6; }
+.ad-detail-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
+.s-table td.ad-wrap { white-space: normal; word-break: break-word; }
+.ad-notes { margin: 10px 0 0; padding-left: 18px; color: var(--s-muted); font-size: 12.5px; }
+@media (max-width: 900px) {
+  .ad-sims, .ad-chips { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ad-detail-head { flex-direction: column; }
+}
+
+/* 내 PC esmini 재현 (components/EsminiRunner.tsx) */
+.er { margin-top: 10px; }
+.er .cr-head { align-items: center; }
+.er-table { margin-top: 8px; background: #fff; border: 1px solid var(--s-line); border-radius: 6px; }
+.er-table td, .er-table th { padding: 7px 10px; }
+.er-ok { color: var(--s-success, #1e8e3e); }
+.er-bad { color: var(--s-danger, #c0392b); }
+
+/* CARLA job: compact rows in the work area, full result on /jobs/<id> */
+.cr-table { margin-top: 10px; }
+.cr-table td { vertical-align: middle; }
+.cr-msg { max-width: 260px; white-space: normal; display: table-cell; }
+.cr-msg { overflow: hidden; }
+.cr-msg > .cr-clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.cr-actions { display: table-cell; width: 1%; }
+.cr-actions .s-btn { display: block; margin: 0 0 4px auto; text-align: center; }
+.cr-actions > * + * { margin-left: auto; }
+.cr-progress.mini { height: 5px; margin-top: 4px; width: 90px; }
+.jr-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; margin-bottom: 8px; }
+.jr-verdict { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.jr-video { max-width: 860px; }
+.jr-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px 16px; margin: 0 0 8px; }
+.jr-facts dt { font-size: 11px; color: #667; }
+.jr-facts dd { margin: 0; word-break: break-all; font-size: 13px; }
+
+.cr-table td:first-child { width: 32%; white-space: normal; overflow-wrap: anywhere; }
+.cr-msg { min-width: 230px; }
+
+/* 캡슐 동봉 (test) · 받은 캡슐 (dev) */
+.bd-field { display: grid; gap: 6px; margin: 0 0 14px; }
+.bd-label { font-size: 12px; font-weight: 600; color: var(--s-muted); }
+.bd-choices { display: flex; gap: 8px; flex-wrap: wrap; }
+.bd-chip { border: 1px solid #c8c8c8; border-radius: 999px; padding: 5px 12px; cursor: pointer; font-size: 13px; display: inline-flex; gap: 6px; align-items: center; }
+.bd-chip input { margin: 0; }
+.bd-chip.on { border-color: var(--s-accent); background: var(--s-accent-bg); font-weight: 600; }
+.bd-chip.on.danger { border-color: var(--s-danger, #c0392b); background: #fdecea; }
+.bd-chip.on.warning { border-color: var(--s-warning); background: var(--s-warning-bg); }
+.bd-notes { resize: vertical; min-height: 84px; }
+.bd-checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 6px 14px; font-size: 13px; }
+.bd-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.bd-row .s-input { width: auto; min-width: 190px; }
+.bd-row label { display: inline-flex; gap: 8px; align-items: center; }
+.bd-actions { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--s-line); padding-top: 12px; margin-top: 4px; }
+.bd-history { margin: 0; padding-left: 16px; font-size: 13px; display: grid; gap: 4px; }
+.rc-notes { white-space: pre-wrap; margin: 10px 0 4px; padding: 10px 12px; background: var(--s-accent-bg); border-radius: 4px; }
+.rc-run { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border-top: 1px solid var(--s-line); padding-top: 10px; }
+
+
+.sw-form { align-items: center; flex-wrap: wrap; gap: 10px; }
+.sw-form label { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
+.sw-result { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--s-line); }
+.sw-plot { width: 100%; max-width: 560px; height: auto; display: block; margin-top: 8px; background: #fff; border: 1px solid var(--s-line); border-radius: 6px; }
+tr.sw-edge td { background: #fffbeb; }
+
+.tr-choices { display: grid; gap: 4px; }
+.tr-auto { font-size: 10.5px; padding: 0 6px; margin-left: 4px; }
+.tr-repro { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.tr-repro label { display: grid; gap: 2px; font-size: 12px; }
+.tr-summary { border: 1px solid var(--s-line); border-radius: 6px; padding: 10px 12px; margin: 8px 0 12px; background: #fffdf5; }
+.tr-table th { width: 90px; text-align: left; vertical-align: top; }
+.tr-evidence { margin: 0; padding-left: 18px; }

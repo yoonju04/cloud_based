@@ -32,18 +32,38 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--level", choices=("sil", "local"), default="sil")
     parser.add_argument("-o", "--out", type=Path, required=True)
     parser.add_argument("--no-video", action="store_true", help="CARLA only: skip the camera (not recommended)")
+    parser.add_argument("--work-dir", type=Path, default=None, help="CARLA only: keep frames/video here (a runner watches frames/ for progress)")
     args = parser.parse_args(argv)
     bundle = json.loads(args.bundle.read_text(encoding="utf-8"))
     tag = {"capsule_key": bundle["capsule_key"], "version": bundle["version"], "code_sha": bundle["code_sha"]}
-    if args.backend == "carla" and not args.no_video:
+    from handoff.xsim.scenarios import is_xsim
+
+    if is_xsim(bundle["scenario"]) and args.backend == "carla":
+        from handoff.xsim.carla_run import record as record_xsim
+
+        with tempfile.TemporaryDirectory(prefix="rerun-") as tmp:
+            folder = args.work_dir or Path(tmp)
+            got = record_xsim(bundle, folder, repeats=bundle.get("repeats"), video=not args.no_video)
+            run = got["run"]
+            if got["meta"] is not None:
+                run["handoff_video"] = {"meta": got["meta"], "mp4_base64": base64.b64encode((folder / "video.mp4").read_bytes()).decode(),
+                                        "recording": run.get("recording")}
+    elif is_xsim(bundle["scenario"]):
+        from handoff.xsim.carla_run import controller_source
+        from handoff.xsim.scenarios import run_local
+
+        run = run_local(bundle["scenario"], bundle.get("parameter_value"), controller_source(bundle), backend=args.backend,
+                        seed=int(bundle.get("seed", 0)), code_label=bundle.get("label") or "")
+    elif args.backend == "carla" and not args.no_video:
         from handoff.record_carla import record
 
         with tempfile.TemporaryDirectory(prefix="rerun-") as tmp:
-            folder = Path(tmp)
+            folder = args.work_dir or Path(tmp)
             meta = record(bundle["scenario"], bundle["parameter_value"], bundle["seed"], args.level, bundle["overrides"], folder,
-                          code_label=f"{bundle['version']} code")
+                          code_label=f"{bundle.get('version') or bundle.get('label') or 'handover'} code")
             run = json.loads((folder / "run.json").read_text(encoding="utf-8"))
-            run["handoff_video"] = {"meta": meta, "mp4_base64": base64.b64encode((folder / "video.mp4").read_bytes()).decode()}
+            run["handoff_video"] = {"meta": meta, "mp4_base64": base64.b64encode((folder / "video.mp4").read_bytes()).decode(),
+                                    "recording": run.get("recording")}
     else:
         job = {"id": args.level, "scenario": bundle["scenario"], "value": bundle["parameter_value"], "seed": bundle["seed"], "realism": args.level, "backend": args.backend}
         [out] = run_in_process(bundle["overrides"], [job])

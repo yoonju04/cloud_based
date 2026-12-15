@@ -8,12 +8,15 @@ import { HOME, lastSeen, markSeen, signOut, useAccount, type Account, type Role 
 import { call, caseName, formatTime, type HandoffEvent } from "../lib/handoff";
 
 // Which handoff steps each team has to hear about.
-const FOR: Record<Role, HandoffEvent["step"][]> = { dev: ["AnalysisReady", "RerunDone"], test: ["VersionSent", "RerunDone"] };
+// The dev team hears about a case when the test team sends its capsule (전송), not while the test team is still bundling it.
+const FOR: Record<Role, HandoffEvent["step"][]> = { dev: ["CapsuleSent", "RerunDone"], test: ["VersionSent", "RerunDone"] };
 
 function describe(event: HandoffEvent): { title: string; detail: string } {
   const name = caseName(event);
   if (event.step === "AnalysisReady") return { title: "고칠 케이스가 왔어요 (AI 분석 끝)", detail: name + " · " + event.reason };
-  if (event.step === "VersionSent") return { title: "새 버전이 왔어요 — 재실행해 주세요", detail: name + " · " + event.reason };
+  if (event.step === "CapsuleSent") return { title: "테스트팀이 캡슐을 보냈어요 (AI 분석 포함)", detail: name + " · " + event.reason };
+  // The test team sees only that a new version came, not what was changed (reason is "by: v2 · why").
+  if (event.step === "VersionSent") return { title: "새 버전이 왔어요 — 재실행해 주세요", detail: name + " · " + event.reason.split(" · ")[0] };
   if (event.step === "RerunDone") return event.reason.includes(" PASS")
     ? { title: "재실행 PASS — 통과했어요", detail: name + " · " + event.reason }
     : { title: "재실행 FAIL — 다시 고쳐야 해요", detail: name + " · " + event.reason };
@@ -55,11 +58,12 @@ export function Shell({ role, crumbs, children, wide }: Props) {
         <span className="s-item off" title="SUTs">{item("⚙", "SUTs")}</span>
         <div className="s-group">Simulate</div>
         <span className="s-item off" title="Simulations">{item("▷", "Simulations")}</span>
+        <Link className={`s-item${on("/adapters")}`} href="/adapters" title="시뮬레이터 어댑터">{item("⇵", "시뮬레이터 어댑터")}</Link>
         <div className="s-group">Validate</div>
         <span className="s-item off" title="Suites">{item("▭", "Suites")}</span>
         {account.role === "test"
-          ? <Link className={`s-item${on("/runs", "/cases")}`} href="/runs" title="테스트팀 작업함">{item("☰", "테스트팀 작업함")}</Link>
-          : <Link className={`s-item${on("/inbox", "/cases")}`} href="/inbox" title="개발팀 작업함">{item("⇄", "개발팀 작업함")}<span className="new">New</span></Link>}
+          ? <Link className={`s-item${on("/runs", "/cases", "/jobs")}`} href="/runs" title="테스트팀 작업함">{item("☰", "테스트팀 작업함")}</Link>
+          : <Link className={`s-item${on("/inbox", "/cases", "/jobs")}`} href="/inbox" title="개발팀 작업함">{item("⇄", "개발팀 작업함")}<span className="new">New</span></Link>}
         <div className="s-group">Capsule v1</div>
         <Link className={`s-item${on("/legacy", "/capsules")}`} href="/legacy" title="Inbox">{item("✉", "Inbox")}</Link>
         <Link className={`s-item${on("/latency")}`} href="/latency" title="Latency">{item("◔", "Latency")}</Link>

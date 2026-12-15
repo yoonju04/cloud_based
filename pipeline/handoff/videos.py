@@ -37,10 +37,12 @@ FONTS = (os.environ.get("HANDOFF_VIDEO_FONT", ""), "/usr/share/fonts/truetype/de
 HOW = {
     "carla_runner": "CARLA 러너가 이 실행을 돌리면서 자차 추적 카메라로 자동 녹화해 올렸어요(틱마다 한 장).",
     "esmini_renderer": "서버가 이 버전의 코드를 esmini로 한 번 더 돌리면서 자동으로 찍었어요(GPU 없이 Xvfb 소프트웨어 렌더링). 서버 재실행 판정은 Python 월드라 이 영상의 판정과 다를 수 있어요.",
+    "local_renderer": "서버가 같은 코드를 로컬 Python 월드(차량 모델)로 돌린 결과를, 틱마다 위에서 본 그림으로 자동으로 그렸어요. 3D 시뮬레이터 녹화가 아니라 그 실행의 궤적을 그린 영상이에요.",
 }
 SOURCES = {
     "carla_runner": "CARLA 러너 (테스트 PC, CARLA 0.9.16)",
     "esmini_renderer": "esmini 자동 렌더러 (서버, Xvfb 소프트웨어 렌더링)",
+    "local_renderer": "로컬 실행 궤적 렌더러 (서버, Python 월드 결과를 위에서 본 그림)",
 }
 
 
@@ -54,7 +56,8 @@ def code_sha(overrides: dict[str, str]) -> str:
 
 
 def kind_of(simulator: str) -> str:
-    return "carla" if str(simulator).lower().startswith("carla") else "esmini"
+    name = str(simulator).lower()
+    return "carla" if name.startswith("carla") else "python" if name.startswith("python") else "esmini"
 
 
 def store_of(services):
@@ -79,6 +82,11 @@ def _font() -> str | None:
     return next((f for f in FONTS if f and Path(f).is_file()), None)
 
 
+def _font_arg(path: str) -> str:
+    """A font path for drawtext: forward slashes, and the drive colon escaped (C\\:/Windows/...), or Windows paths break the filter."""
+    return path.replace("\\", "/").replace(":", "\\:")
+
+
 def _esc(text: str) -> str:
     return text.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'").replace("%", "\\%").replace(",", "\\,")
 
@@ -86,8 +94,9 @@ def _esc(text: str) -> str:
 def labels(meta: dict) -> tuple[str, str]:
     kind = kind_of(meta["simulator"])
     sim = (f"CARLA {meta.get('server_version', '')} {str(meta.get('town', '')).split('/')[-1]}".strip() if kind == "carla"
+           else "Python world (local vehicle model)" if kind == "python"
            else f"esmini {str(meta.get('esmini', '')).split()[0] if meta.get('esmini') else ''}".strip())
-    level = "SIL conditions (lidar 10 Hz, occlusion, brake lag, wet)" if meta["level"] == "sil" else "local, ideal conditions"
+    level = meta.get("conditions") or ("SIL conditions (lidar 10 Hz, occlusion, brake lag, wet)" if meta["level"] == "sil" else "local, ideal conditions")
     code = meta.get("code_label") or ("stack as sent (v1)" if meta.get("code_sha") == code_sha({}) else f"code {meta.get('code_sha')}")
     return f"{sim} | {level}", f"{meta['scenario']} value={meta.get('value')} seed={meta['seed']} | {code}"
 
@@ -102,7 +111,7 @@ def encode(frames: Path, pattern: str, meta: dict, out: Path, *, crf: int = 28, 
     font = _font()
     if font:
         head, sub = labels(meta)
-        box = f"fontfile='{font}':fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=6"
+        box = f"fontfile='{_font_arg(font)}':fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=6"
         clock = f"t=%{{eif\\:floor(({t0}+n/{fps})*100)/100\\:d}}.%{{eif\\:mod(floor(({t0}+n/{fps})*100)\\,100)\\:d\\:2}} s"
         vf += [f"drawtext={box}:fontsize=17:x=10:y=10:text='{_esc(head)}'", f"drawtext={box}:fontsize=15:x=10:y=40:text='{_esc(sub)}'",
                f"drawtext={box}:fontsize=22:x=w-tw-12:y=h-th-12:text='{clock}'"]
@@ -116,6 +125,12 @@ def encode(frames: Path, pattern: str, meta: dict, out: Path, *, crf: int = 28, 
 
 def _entry(row) -> dict:
     return {**row.meta, "id": row.id, "url": f"/v1/videos/{row.id}"}
+
+
+def _adapter_stamp(simulator: str) -> dict | None:
+    from handoff.simadapters.registry import stamp
+
+    return stamp(simulator)
 
 
 def save(services, tenant: str, *, mp4: bytes, meta: dict, run: dict | None, source: str, capsule_key: str | None = None,
@@ -149,6 +164,7 @@ def save(services, tenant: str, *, mp4: bytes, meta: dict, run: dict | None, sou
         "duration_s": meta.get("duration_s") or round(len(frames) / meta["fps"], 3), "bytes": len(mp4),
         "source": source, "source_label": SOURCES[source], "seeded": bool(meta.get("seeded")), "how": meta.get("how") or HOW[source],
         "capsule_key": capsule_key, "version": version, "object_key": prefix + "/video.mp4", "recorded_at": meta.get("recorded_at") or now(),
+        "adapter": _adapter_stamp(meta["simulator"]),
     }
     store.put_bytes(prefix + "/video.mp4", mp4, "video/mp4")
     store.put_bytes(prefix + "/frames.json", json.dumps(meta).encode(), "application/json")

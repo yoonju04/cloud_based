@@ -1,5 +1,39 @@
 {
   "$defs": {
+    "AdapterStamp": {
+      "description": "Which simulator adapter produced a run (handoff.simadapters): simulator id + adapter version.",
+      "properties": {
+        "simulator_id": {
+          "title": "Simulator Id",
+          "type": "string"
+        },
+        "adapter": {
+          "title": "Adapter",
+          "type": "string"
+        },
+        "adapter_version": {
+          "title": "Adapter Version",
+          "type": "string"
+        },
+        "simulator_label": {
+          "default": "",
+          "title": "Simulator Label",
+          "type": "string"
+        },
+        "canonical_schema": {
+          "default": "1.0",
+          "title": "Canonical Schema",
+          "type": "string"
+        }
+      },
+      "required": [
+        "simulator_id",
+        "adapter",
+        "adapter_version"
+      ],
+      "title": "AdapterStamp",
+      "type": "object"
+    },
     "CodeVersions": {
       "properties": {
         "stack": {
@@ -103,6 +137,13 @@
             "type": "string"
           },
           "title": "Sources",
+          "type": "object"
+        },
+        "adapters": {
+          "additionalProperties": {
+            "$ref": "#/$defs/AdapterStamp"
+          },
+          "title": "Adapters",
           "type": "object"
         }
       },

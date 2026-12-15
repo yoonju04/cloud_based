@@ -23,6 +23,7 @@ export type CapsuleSummary = {
   sources?: Record<string, string>;
   kpi?: { local: Kpi; sil: Kpi };
   headline?: string | null;
+  dispatch?: { state: "draft" | "sent"; severity: string | null; sent_by: string | null; sent_at: string | null } | null;
 };
 
 /** Where a case is in the dev <-> test loop, and whose turn it is (pipeline/handoff/codeflow.py). */
@@ -52,14 +53,14 @@ export type CodeVersion = { version: string; commit: string; label: string; patc
 
 /** A recorded simulator video (pipeline/handoff/videos.py). It ran exactly the code with this code_sha. */
 export type VideoEntry = {
-  id: string; file: string; scenario: string; value: number | null; seed: number; level: "local" | "sil"; simulator_kind: "carla" | "esmini";
+  id: string; file: string; scenario: string; value: number | null; seed: number; level: "local" | "sil"; simulator_kind: "carla" | "esmini" | "python";
   simulator: string; simulator_label: string; stack_settings: Record<string, string>; settings_label: string; code_sha: string;
   verdict: Verdict; contact_s: number | null; contact_speed_mps: number | null; min_gap_m: number | null; brake_request_s: number | null;
   t0: number; fps: number; duration_s: number; how: string; recorded_at: string;
-  url: string; bytes: number; source: "carla_runner" | "esmini_renderer"; source_label: string; seeded: boolean;
+  url: string; bytes: number; source: "carla_runner" | "esmini_renderer" | "local_renderer"; source_label: string; seeded: boolean;
   capsule_key: string | null; version: string | null; object_key: string;
 };
-export type VersionVideos = { code_sha: string; sil_carla: VideoEntry | null; sil_esmini: VideoEntry | null; local_esmini: VideoEntry | null };
+export type VersionVideos = { code_sha: string; sil_carla: VideoEntry | null; sil_esmini: VideoEntry | null; local_esmini: VideoEntry | null; local_python?: VideoEntry | null };
 export type CaseVideos = {
   versions: Record<string, VersionVideos>; note: string;
   renderer: { available: boolean; reason: string; rendering: string[]; error: string | null };
@@ -110,6 +111,25 @@ export type Hypothesis = { layer: Layer; claim: string; evidence_ids: string[]; 
 export type DiagnosisView = { primary_layer: Layer; summary: string; hypotheses: Hypothesis[]; meta: Record<string, unknown> };
 export type Experiment = { claim: string; status: string; evidence: Record<string, unknown> | null; decided_by: string | null };
 
+/** Which simulator adapter produced a run (pipeline/handoff/simadapters). recorded=false: read off the run's simulator label (older capsules). */
+export type AdapterStamp = { simulator_id: string; adapter: string; adapter_version: string; simulator_label: string; canonical_schema: string; recorded?: boolean };
+
+export type SimulatorCard = {
+  id: string; name: string; adapter_version: string; status: "poc_connected" | "internal" | "integration_candidate"; status_label: string; connected: boolean;
+  role: string; interface: string;
+  capabilities: { scenario_formats: string[]; execution: ("sync" | "queue")[]; can_stop: boolean; telemetry: string; video: string; conditions: string[]; sensors: string };
+  mapping: { adapter: string; does?: string; code?: string; reference?: string; status?: string }[];
+  references: { title: string; url: string }[]; notes: string[]; adapters: Record<string, string>; signal_map: Record<string, string>;
+  live: { ok: boolean; label: string; [k: string]: unknown } | null;
+};
+
+export type AdapterRegistry = {
+  layers: { id: string; title: string; note: string; items?: { id: string; name: string; does: string }[] }[];
+  simulators: SimulatorCard[]; internal: SimulatorCard[];
+  canonical: { schema_version: string; signals: { name: string; unit: string; column: string; description: string }[]; metrics: Record<string, string> };
+  doc: string;
+};
+
 export type CapsuleView = {
   capsule_key: string;
   status: string;
@@ -119,6 +139,7 @@ export type CapsuleView = {
   parameter_value: number;
   seed: number;
   backend: string;
+  adapters?: { local: AdapterStamp | null; sil: AdapterStamp | null };
   result: { local: RunResult; sil: RunResult };
   investigation: {
     summary: string;
@@ -129,12 +150,35 @@ export type CapsuleView = {
   flow: Flow | null;
   stage: Stage;
   sources: Record<string, string>;
+  dispatch?: Dispatch | null;
+  llm?: { provider: string; real: boolean };
+};
+
+/** The capsule as the test team bundles it (pipeline/handoff/workflow.py: start_draft / update_dispatch / send_dispatch / run_capsule). */
+export type CapsuleRun = {
+  id: string; target: "carla" | "local"; version: string; by: string; at: string; state?: string; job_id?: string;
+  simulator?: string; verdict?: Verdict; contact_s?: number | null; min_gap_m?: number | null; fail_reason?: string | null; error?: string;
+  video?: { id: string; url: string; simulator_label: string; duration_s: number; source_label: string; how: string }; video_error?: string;
+};
+export type Dispatch = {
+  state: "draft" | "sent"; notes: string; severity: "high" | "medium" | "low"; exclude_files: string[];
+  evidence: Record<"cloud_video" | "local_video" | "telemetry" | "run_log" | "local_package", boolean>;
+  run?: { target: "carla" | "local" | "both"; repeats: number | null };  // older rows only; not used any more
+  triage?: { verdict: string | null; reason: string }; report?: import("../components/Triage").Report;
+  created_by: string; created_at: string; sent_by?: string | null; sent_at?: string | null;
+  history: { at: string; by: string; what: string }[]; runs: CapsuleRun[];
+};
+export const SEVERITY: Record<string, { label: string; tone: Tone }> = {
+  high: { label: "높음", tone: "danger" }, medium: { label: "보통", tone: "warning" }, low: { label: "낮음", tone: "neutral" },
+};
+export const EVIDENCE_LABEL: Record<keyof Dispatch["evidence"], string> = {
+  cloud_video: "클라우드 SIL(CARLA) 영상", local_video: "로컬 실행 영상", telemetry: "주행 기록(텔레메트리)", run_log: "실행 로그", local_package: "로컬 재현 패키지",
 };
 
 export type HandoffEvent = {
   id: number;
   capsule_key: string;
-  step: "PersistHypotheses" | "Approval" | "SilSimulatorResult" | "AnalysisReady" | "VersionSent" | "RerunDone";
+  step: "PersistHypotheses" | "Approval" | "SilSimulatorResult" | "AnalysisReady" | "VersionSent" | "RerunDone" | "CapsuleSent";
   reason: string;
   scenario: string;
   parameter_value: number;

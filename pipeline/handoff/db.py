@@ -99,6 +99,21 @@ class CaseFlowRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 
+class CaseDispatchRecord(Base):
+    """The capsule as the test team bundles it before it goes to the dev team: notes, severity, what is enclosed, run settings.
+
+    state "draft" while the test engineer edits it, "sent" after 전송. A case with no row counts as a draft: nothing reaches the dev team before 전송.
+    """
+
+    __tablename__ = "case_dispatch"
+
+    capsule_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    state: Mapped[str] = mapped_column(String(16), default="draft")
+    data: Mapped[dict] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
 class VideoRecord(Base):
     """A recorded simulator run: the MP4, frames.json and run.json live in the object store (S3 on AWS).
 
@@ -140,7 +155,26 @@ class AuditRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
-RLS_TABLES = ("capsules", "diagnoses", "hypotheses", "experiments", "audit_log", "case_flows", "videos")
+class A2ATaskRecord(Base):
+    """One A2A task between the test-team and dev-team agents (handoff.a2a): the JSON-RPC request and response as sent."""
+
+    __tablename__ = "a2a_tasks"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    capsule_key: Mapped[str] = mapped_column(String(64), index=True)
+    from_agent: Mapped[str] = mapped_column(String(32))
+    to_agent: Mapped[str] = mapped_column(String(32))
+    skill: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(32))
+    trigger: Mapped[str] = mapped_column(String(64))
+    request: Mapped[dict] = mapped_column(JSON)
+    response: Mapped[dict] = mapped_column(JSON)
+    summary: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+RLS_TABLES = ("capsules", "diagnoses", "hypotheses", "experiments", "audit_log", "case_flows", "videos", "a2a_tasks", "case_dispatch")
 _HOOK = False
 
 

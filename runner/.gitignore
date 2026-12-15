@@ -1,0 +1,7 @@
+runner.env.local
+runner.pid
+logs/
+work/
+esmini.env.local
+esmini_runner.pid
+work-esmini/

@@ -55,6 +55,16 @@ class CodeVersions(BaseModel):
     telemetry: str = "csv+parquet (mcap later)"
 
 
+class AdapterStamp(BaseModel):
+    """Which simulator adapter produced a run (handoff.simadapters): simulator id + adapter version."""
+
+    simulator_id: str
+    adapter: str
+    adapter_version: str
+    simulator_label: str = ""
+    canonical_schema: str = "1.0"
+
+
 class Manifest(BaseModel):
     schema_version: str = SCHEMA_VERSION
     capsule_key: str
@@ -71,6 +81,8 @@ class Manifest(BaseModel):
     realism: dict[str, RealismSettings]
     code_versions: CodeVersions
     sources: dict[str, str]
+    # local/sil -> the adapter that produced that side (empty on capsules made before the adapter layer)
+    adapters: dict[str, AdapterStamp] = Field(default_factory=dict)
 
 
 class SideResult(BaseModel):

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { call, formatTime, type Flow } from "../lib/handoff";
 
 /** 내 PC esmini 재현: the case page queues an esmini job; runner/esmini_runner.py on the developer's PC runs it (handoff.esmini_jobs). */
@@ -23,7 +23,22 @@ function said(r: Result | null | undefined) {
   return r.verdict === "FAIL" ? "FAIL · " + r.contact_s + "초 충돌" : "PASS · 최소 간격 " + r.min_gap_m + " m";
 }
 
-export function EsminiRunner({ capsuleKey, flow, version, by }: { capsuleKey: string; flow: Flow; version: string; by: string }) {
+/** The two runs a developer can do, named and coloured the same wherever they appear: the baseline first, the fix as the main action. */
+export function runChoices(flow: Flow, version: string) {
+  const s = flow.analyses.filter((a) => a.version === version && a.suggestion).at(-1)?.suggestion;
+  return {
+    asIs: { label: "실패 재현 · " + version + " 그대로", className: s ? "s-btn" : "s-btn primary" },
+    suggestion: s ? { label: "AI 제안 확인 · " + s.name + " " + s.from + " → " + s.to, className: "s-btn primary" } : null,
+  };
+}
+
+/** Starts the runner on this PC through the link runner/setup_esmini_runner.ps1 registers. Without it the browser does nothing. */
+function wake() {
+  window.location.href = "handoff-esmini://start";
+}
+
+/** `children` is the way to run the same thing without the runner (components/LocalPackage.tsx). */
+export function EsminiRunner({ capsuleKey, flow, version, by, children }: { capsuleKey: string; flow: Flow; version: string; by: string; children?: ReactNode }) {
   const [status, setStatus] = useState<EsminiStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -36,13 +51,14 @@ export function EsminiRunner({ capsuleKey, flow, version, by }: { capsuleKey: st
     return () => window.clearInterval(timer);
   }, [load]);
 
-  const s = flow.analyses.filter((a) => a.version === version && a.suggestion).at(-1)?.suggestion;
+  const { asIs, suggestion } = runChoices(flow, version);
   const r = status?.runner;
   const active = (status?.jobs ?? []).some((j) => j.state === "queued" || j.state === "running");
 
   async function start(variant: string) {
     setBusy(true);
     setError(null);
+    if (status && !status.online) wake();  // before the request, while the browser still counts it as the click
     try {
       await call("/v1/capsules/" + capsuleKey + "/esmini-jobs", { method: "POST", body: JSON.stringify({ by, version, variant }) });
       load();
@@ -54,20 +70,21 @@ export function EsminiRunner({ capsuleKey, flow, version, by }: { capsuleKey: st
   }
 
   return (
-    <div className="s-callout er" data-testid="esmini-runner">
+    <div className="s-callout accent er" data-testid="esmini-runner">
       <div className="cr-head">
-        <div style={{ fontWeight: 600 }}>내 PC에서 esmini로 재현</div>
+        <div style={{ fontWeight: 600 }}>내 PC에서 esmini로 확인</div>
         {!status ? <span className="s-pill neutral">확인 중…</span>
           : status.online && r ? <span className="s-pill success" data-testid="esmini-online">● 연결됨 · {r.name}{r.info?.esmini ? " · esmini " + r.info.esmini : ""}</span>
           : <span className="s-pill danger" data-testid="esmini-offline">● 오프라인{r ? " · 마지막 신호 " + Math.round(r.age_s) + "초 전" : ""}</span>}
       </div>
       <div className="lp-btns" style={{ marginTop: 8 }}>
-        <button className="s-btn primary" data-testid="esmini-as-is" disabled={busy || active} onClick={() => start("as_is")}>▶ {version} 코드 그대로</button>
-        {s && <button className="s-btn" data-testid="esmini-suggestion" disabled={busy || active} onClick={() => start("suggestion")}>▶ {version} + AI 제안 ({s.name} {s.from} → {s.to})</button>}
+        <button className={asIs.className} data-testid="esmini-as-is" disabled={busy || active} onClick={() => start("as_is")}>▶ {asIs.label}</button>
+        {suggestion && <button className={suggestion.className} data-testid="esmini-suggestion" disabled={busy || active} onClick={() => start("suggestion")}>▶ {suggestion.label}</button>}
       </div>
-      {status && !status.online && <p className="faint" style={{ margin: "6px 0 0" }}>내 PC에서 runner\start_esmini_runner.ps1 을 켜면 연결돼요.</p>}
+      {status && !status.online && <p className="faint" style={{ margin: "6px 0 0" }}>{r ? <>실행기가 꺼져 있어요. 브라우저가 물어보면 열기를 눌러 주세요. <button className="s-btn ghost small" data-testid="esmini-wake" onClick={wake}>실행기 켜기</button></> : "내 PC에서 runner\\setup_esmini_runner.ps1 을 한 번 실행하면 연결되고, 다음부터 자동으로 켜져요."}</p>}
       {error && <p className="s-error" style={{ margin: "6px 0 0" }}>{error}</p>}
       {(status?.jobs ?? []).slice(0, 3).map((j, i) => <Job key={j.id} job={j} open={i === 0} />)}
+      {children}
     </div>
   );
 }

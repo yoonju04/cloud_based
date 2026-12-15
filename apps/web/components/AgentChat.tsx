@@ -45,7 +45,8 @@ export function AgentChat({ caseKey, role, open, onOpen, onClose, onAction, turn
         method: "POST",
         body: JSON.stringify({ role, messages: [...history.map(({ role: r, content }) => ({ role: r, content })), ...(hidden ? [{ role: "user", content: hidden }] : [])].slice(-20) }),
       });
-      setModel(out.model);
+      // The greeting never calls the model, so it says nothing about whether one is connected.
+      setModel(history.length || hidden ? out.model : "");
       setMsgs([...history, { role: "assistant", content: out.reply, actions: out.actions }]);
       if (!open) setUnread(true);
     } catch (e) {

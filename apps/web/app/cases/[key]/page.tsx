@@ -648,8 +648,6 @@ function CodeTab({ view, account, onDone, now, applyAsk, onApplied, focus }: {
 
   const next = "v" + (flow.versions.length + 1);
   const hl = open === a.suspect?.path ? a.suspect.lines : [];
-  const zipName = view.scenario + "_" + shownVersion + ".zip";
-  const filesFor = (src: Record<string, string>) => Object.fromEntries(Object.entries(src).map(([p, t]) => [p.replace(/^sil-failure-platform\//, ""), t]));
 
   return (
     <>
@@ -660,17 +658,9 @@ function CodeTab({ view, account, onDone, now, applyAsk, onApplied, focus }: {
             {flow.versions.map((v) => <option key={v.version} value={v.version}>{v.version}{v.version === current ? " (현재)" : ""} · {v.commit}</option>)}
           </select>
         </label>
-        <span className="s-spacer" />
-        {editable && <button className={"s-btn small" + (uploadOpen ? " primary" : "")} onClick={() => setUploadOpen(!uploadOpen)}>파일 업로드</button>}
-        <button className="s-btn small" data-testid="download-zip" disabled={!files} onClick={() => files && downloadZip(zipName, filesFor(files))}>⤓ 전체 받기 (.zip)</button>
       </div>
 
       {editable && <LocalPackage capsuleKey={view.capsule_key} flow={flow} version={a.version} withUpload by={account.name} />}
-
-      {editable && uploadOpen && (
-        <UploadPanel view={view} flow={flow} account={account} onDone={onDone}
-          onLoadEditor={(f) => { setEdited({ ...edited, ...f }); setPath(Object.keys(f)[0] ?? null); setUploadOpen(false); }} />
-      )}
 
       <div className="cx">
         <ul className="fl" aria-label="파일">
@@ -704,6 +694,7 @@ function CodeTab({ view, account, onDone, now, applyAsk, onApplied, focus }: {
           {editable && (
             <div className="cx-send">
               <button className="s-btn small" onClick={applySuggestion} disabled={!a.suggestion}>AI 제안 적용</button>
+              <button className="s-btn small" data-testid="upload-open" aria-expanded={uploadOpen} onClick={() => setUploadOpen(!uploadOpen)}>고친 파일 올리기</button>
               <input id="why" className="s-input" value={why} onChange={(e) => setWhy(e.target.value)} placeholder="변경 이유 (개발팀 기록용, 테스트팀에는 안 보여요)" aria-label="변경 이유" />
               <button className="s-btn primary" data-testid="send-version" disabled={busy || !dirty.length || !why.trim()} onClick={send}>
                 {busy ? "보내는 중…" : next + " 보내기"}{dirty.length ? " · 파일 " + dirty.length + "개" : ""}
@@ -713,6 +704,11 @@ function CodeTab({ view, account, onDone, now, applyAsk, onApplied, focus }: {
           )}
         </div>
       </div>
+
+      {editable && uploadOpen && (
+        <UploadPanel view={view} flow={flow} account={account} onDone={onDone}
+          onLoadEditor={(f) => { setEdited({ ...edited, ...f }); setPath(Object.keys(f)[0] ?? null); setUploadOpen(false); }} />
+      )}
     </>
   );
 }

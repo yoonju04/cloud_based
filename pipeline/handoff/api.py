@@ -18,7 +18,8 @@ from handoff.resources import Services, Settings, build_services, object_key
 from handoff.report import markdown
 from handoff.chat import answer as case_chat
 from handoff.workflow import (MissingCapsule, NotWaiting, RejectedCapsule, add_carla_rerun, add_result, code, code_bundle, decide, get_capsule,
-                              list_audit, list_capsules, list_events, local_package, replay, rerun, send_version, submit, upload_code, videos)
+                              list_audit, list_capsules, list_events, local_package, replay, rerun, run_capsule, send_dispatch, send_version, start_draft, submit,
+                              update_dispatch, upload_code, videos)
 from handoff import a2a as agents
 from handoff import videos as video_index
 
@@ -84,6 +85,24 @@ class RunnerVideoBody(BaseModel):
 
 class RerunBody(BaseModel):
     by: str = Field(min_length=1, max_length=64)
+
+
+class DispatchBody(BaseModel):
+    by: str = Field(default="테스트팀", max_length=64)
+    notes: str | None = Field(default=None, max_length=2000)
+    severity: str | None = None
+    exclude_files: list[str] | None = None
+    evidence: dict[str, bool] | None = None
+    run: dict | None = None
+
+
+class SendBody(BaseModel):
+    by: str = Field(default="테스트팀", min_length=1, max_length=64)
+
+
+class CapsuleRunBody(BaseModel):
+    by: str = Field(default="개발팀", min_length=1, max_length=64)
+    target: str = "carla"
 
 
 class DecisionBody(BaseModel):
@@ -181,7 +200,7 @@ def create_app(services: Services) -> FastAPI:
         return {"source": str(SIMPHERA_RUNS), "runs": runs}
 
     @app.post("/v1/integrations/simphera/runs/{run_id}")
-    def simphera_pull(run_id: str, x_tenant: str | None = Header(default=None)):
+    def simphera_pull(run_id: str, by: str = "테스트팀", x_tenant: str | None = Header(default=None)):
         """A SIL run that ended arrives alone. The developer's simulator makes its local run, then it is ingested."""
         path = simphera_runs().get(run_id)
         if path is None:
@@ -191,6 +210,8 @@ def create_app(services: Services) -> FastAPI:
             accepted = submit(services, capsule)
         except (RejectedCapsule, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if accepted["status"] == "queued":  # a new case stays with the test team as a draft capsule until 전송
+            start_draft(services, accepted["capsule_key"], x_tenant or services.settings.tenant, by=by)
         return JSONResponse(accepted, status_code=202 if accepted["status"] == "queued" else 200)
 
     @app.get("/v1/capsules/{capsule_key}/handoff", response_class=PlainTextResponse)
@@ -219,6 +240,22 @@ def create_app(services: Services) -> FastAPI:
     def carla_rerun(capsule_key: str, body: dict, by: str = "테스트팀", x_tenant: str | None = Header(default=None)) -> dict:
         """The CARLA rerun made on the test PC with handoff.rerun_local."""
         return _step(lambda tenant: add_carla_rerun(services, capsule_key, tenant, body, by=by), x_tenant)
+
+    @app.patch("/v1/capsules/{capsule_key}/dispatch")
+    def edit_dispatch(capsule_key: str, body: DispatchBody, x_tenant: str | None = Header(default=None)) -> dict:
+        """캡슐 동봉: the test engineer edits the draft capsule (notes, severity, enclosed files and evidence, run settings)."""
+        changes = {k: v for k, v in body.model_dump().items() if k != "by" and v is not None}
+        return _step(lambda tenant: update_dispatch(services, capsule_key, tenant, by=body.by, changes=changes), x_tenant)
+
+    @app.post("/v1/capsules/{capsule_key}/dispatch/send")
+    def send_capsule(capsule_key: str, body: SendBody, x_tenant: str | None = Header(default=None)) -> dict:
+        """전송: the capsule goes to the dev team's inbox."""
+        return _step(lambda tenant: send_dispatch(services, capsule_key, tenant, by=body.by), x_tenant)
+
+    @app.post("/v1/capsules/{capsule_key}/run")
+    def capsule_run(capsule_key: str, body: CapsuleRunBody, x_tenant: str | None = Header(default=None)) -> dict:
+        """The dev engineer runs the received capsule: CARLA (runner queue), local (server Python world), or both."""
+        return _step(lambda tenant: run_capsule(services, capsule_key, tenant, by=body.by, target=body.target), x_tenant)
 
     @app.get("/v1/capsules/{capsule_key}/replay")
     def replay_runs(capsule_key: str, x_tenant: str | None = Header(default=None)) -> dict:

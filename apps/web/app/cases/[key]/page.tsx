@@ -13,8 +13,9 @@ import { SimVideos, type VideoSlot } from "../../../components/SimVideos";
 import { AgentChat } from "../../../components/AgentChat";
 import { HOME, type Account } from "../../../lib/account";
 import { downloadText, downloadZip } from "../../../lib/download";
+import type { CarlaStatus } from "../../../components/CarlaRunner";
 import {
-  call, caseName, formatTime, kpiText, shortSim, turnLabel,
+  EVIDENCE_LABEL, SEVERITY, call, caseName, formatTime, kpiText, shortSim, turnLabel, type CapsuleRun, type Dispatch,
   type AdapterStamp, type Analysis, type AuditEntry, type CapsuleView, type CarlaCheck, type CaseVideos, type Flow, type Kpi, type ReplayRun, type Suggestion,
   type UploadResult, type VersionVideos,
 } from "../../../lib/handoff";
@@ -22,14 +23,17 @@ import {
 type StepState = "done" | "now" | "todo";
 type Owner = "dev" | "test" | "ai" | "result";
 type Step = { label: string; owner: Owner; state: StepState; note: string };
-type Tab = "overview" | "code" | "replay" | "rerun" | "verify" | "changes" | "capsule" | "activity";
+type Tab = "overview" | "code" | "replay" | "rerun" | "verify" | "bundle" | "capsule" | "activity";
 
 const OWNER_NAME: Record<Owner, string> = { dev: "개발팀", test: "테스트팀", ai: "AI", result: "결과" };
-// The dev team fixes code; the test team checks what changed and whether it now passes.
+// The dev team fixes code; the test team bundles the capsule, sends it, and checks whether new versions pass.
+// The test team never sees what the dev team changed in the code (no change/diff tab, no change reasons).
 const TABS: Record<"dev" | "test", [Tab, string][]> = {
   dev: [["overview", "개요"], ["code", "코드"], ["replay", "리플레이"], ["rerun", "재실행"], ["capsule", "캡슐"], ["activity", "활동"]],
-  test: [["verify", "검증"], ["changes", "변경 내용"], ["replay", "리플레이"], ["capsule", "캡슐"], ["activity", "활동"]],
+  test: [["bundle", "캡슐 동봉"], ["verify", "검증"], ["replay", "리플레이"], ["capsule", "캡슐"], ["activity", "활동"]],
 };
+// Activity entries that carry the dev team's code change; hidden on the test team's screen.
+const CHANGE_ENTRIES = new Set(["version", "code_upload", "upload_analysis"]);
 
 function buildSteps(view: CapsuleView): Step[] {
   const s = view.stage;
@@ -39,10 +43,12 @@ function buildSteps(view: CapsuleView): Step[] {
   const at = (i: number): StepState => (passed || i < s.index ? "done" : i === s.index ? "now" : "todo");
   const sil = view.result.sil;
   const last = flow?.reruns.filter((r) => r.id !== "v1-server").at(-1);
+  const draft = view.dispatch?.state === "draft";
   return [
     { label: "코드 인계", owner: "dev", state: "done", note: (flow?.package.version ?? "v1") + " · " + (flow?.package.commit ?? "") },
     { label: "클라우드 SIL", owner: "test", state: "done", note: shortSim(sil.simulator) + " · " + (sil.verdict === "FAIL" ? "FAIL " + sil.contact_s + "초" : sil.verdict) },
-    { label: "AI 분석", owner: "ai", state: at(2), note: s.index === 2 && !passed ? (s.state === "failed" ? "실패" : "분석 중") : flow ? flow.analyses.length + "회" : "" },
+    ...(view.dispatch ? [{ label: "캡슐 동봉·전송", owner: "test" as Owner, state: (draft ? "now" : "done") as StepState, note: draft ? "확인 후 전송" : "전송 " + formatTime(view.dispatch.sent_at) }] : []),
+    { label: "AI 분석", owner: "ai", state: draft ? "todo" : at(2), note: s.index === 2 && !passed ? (s.state === "failed" ? "실패" : "분석 중") : flow ? flow.analyses.length + "회" : "" },
     { label: "수정", owner: "dev", state: at(3), note: s.index === 3 && !passed ? v + " 수정 중" : flow && flow.versions.length > 1 ? "v" + flow.versions.length + "까지" : "" },
     { label: "재실행", owner: "test", state: at(4), note: s.index === 4 && !passed ? v + " 대기" : last ? last.version + " " + last.verdict : "" },
     { label: "결론", owner: "result", state: passed ? "done" : "todo", note: passed ? v + " PASS" : "" },
@@ -118,8 +124,9 @@ function Case({ id, account }: { id: string; account: Account }) {
   const passed = view.stage.state === "passed";
   const devNow = !passed && view.stage.index === 3 && account.role === "dev";
   const testNow = !passed && view.stage.index === 4 && account.role === "test";
-  const tabs = TABS[account.role];
-  const fallback: Tab = account.role === "test" ? "verify" : devNow ? "code" : "overview";
+  const draft = view.dispatch?.state === "draft";
+  const tabs = TABS[account.role].filter(([t]) => t !== "bundle" || !!view.dispatch);
+  const fallback: Tab = account.role === "test" ? (draft ? "bundle" : "verify") : devNow ? "code" : "overview";
   const shown: Tab = tab && tabs.some(([t]) => t === tab) ? tab : fallback;
   const turn = turnLabel(view.stage.turn, account.role);
   const steps = buildSteps(view);
@@ -174,12 +181,16 @@ function Case({ id, account }: { id: string; account: Account }) {
           ))}
         </ol>
 
+        {draft && account.role === "dev" ? (
+          <div className="s-callout" data-testid="dev-draft-wait"><b>테스트팀이 캡슐을 동봉하는 중이에요.</b> 테스트팀이 내용을 확인하고 "개발팀에 전송"을 누르면 AI 분석과 함께 여기로 와요.</div>
+        ) : <>
         <div className="ct-tabs" role="tablist">
           {tabs.map(([t, label]) => (
             <button key={t} role="tab" aria-selected={shown === t} className={"ct-tab" + (shown === t ? " on" : "")} onClick={() => setTab(t)}>
               {label}
               {t === "code" && devNow && <span className="ct-dot" aria-label="내 차례" />}
               {t === "verify" && testNow && <span className="ct-dot" aria-label="내 차례" />}
+              {t === "bundle" && draft && <span className="ct-dot" aria-label="내 차례" />}
             </button>
           ))}
         </div>
@@ -196,18 +207,19 @@ function Case({ id, account }: { id: string; account: Account }) {
             <section className="s-card">
               <h2>에이전트끼리 주고받은 작업 (A2A · 테스트팀 ↔ 개발팀)</h2>
               <p className="faint" style={{ margin: "0 0 8px" }}>흩어진 로그를 사람이 뒤지지 않도록, 각 팀 에이전트가 필요한 것만 요청하고 근거(기록 파일 · 필드/행)가 달린 답을 받아요. 줄마다 실제로 주고받은 JSON-RPC 요청·응답 원본을 펼쳐 볼 수 있어요.</p>
-              <A2APanel capsuleKey={id} refresh={audit.length} />
+              <A2APanel capsuleKey={id} refresh={audit.length} hideSkills={account.role === "test" ? ["explain_change"] : undefined} />
             </section>
             <section className="s-card">
               <h2>팀 메시지 · 에이전트 도구 호출 (감사 로그)</h2>
-              <A2ATimeline audit={audit} />
+              <A2ATimeline audit={account.role === "test" ? audit.filter((a) => !CHANGE_ENTRIES.has(a.tool_name)) : audit} />
             </section>
           </>
         )}
-        {shown === "capsule" && <CapsuleTab view={view} />}
-        {shown === "changes" && <ChangesTab view={view} />}
+        {shown === "capsule" && <CapsuleTab view={view} account={account} />}
+        {shown === "bundle" && <BundleTab view={view} vids={vids} account={account} onDone={done} />}
         {shown === "verify" && <VerifyTab view={view} runs={runs} vids={vids} account={account} onRerun={rerun} busy={busy} onDone={done} />}
         {shown === "rerun" && <RerunTab view={view} runs={runs} vids={vids} account={account} onRerun={rerun} busy={busy} onDone={done} now={!passed && view.stage.index === 4} />}
+        </>}
       </div>
 
       <AgentChat caseKey={view.capsule_key} role={account.role} open={agent} onOpen={() => setAgent(true)} onClose={() => setAgent(false)}
@@ -218,7 +230,7 @@ function Case({ id, account }: { id: string; account: Account }) {
           else if (id === "code" && account.role === "dev") {
             go("code");
             if (target) setFocus((f) => ({ ...target, n: (f?.n ?? 0) + 1 }));
-          } else if (id === "code") go("changes");
+          } else if (id === "code") go("replay");  // the test team has no code/change view
           else if (id === "replay") go("replay");
         }} />
     </div>
@@ -275,10 +287,11 @@ function Overview({ view, vids, account }: { view: CapsuleView; vids: CaseVideos
   return (
     <>
       <StatusBanner view={view} vids={vids} />
+      {account.role === "dev" && view.dispatch && <ReceivedCapsule view={view} account={account} />}
 
       <div className="ov">
         <section className="s-card">
-          <h2>AI 분석</h2>
+          <h2>AI 분석 <AiBadge view={view} /></h2>
           {flow && flow.analyses.length ? <AnalysisView flow={flow} /> : <p className="muted" style={{ margin: 0 }}>아직 없음</p>}
           {flow && flow.analyses.length > 0 && <LocalPackage capsuleKey={view.capsule_key} flow={flow} version={flow.analyses[flow.analyses.length - 1].version} by={account.role === "dev" ? account.name : undefined} />}
         </section>
@@ -690,7 +703,7 @@ function CodeTab({ view, account, onDone, now, applyAsk, onApplied, focus }: {
           {editable && (
             <div className="cx-send">
               <button className="s-btn small" onClick={applySuggestion} disabled={!a.suggestion}>AI 제안 적용</button>
-              <input id="why" className="s-input" value={why} onChange={(e) => setWhy(e.target.value)} placeholder="변경 이유 (테스트팀에 표시)" aria-label="변경 이유" />
+              <input id="why" className="s-input" value={why} onChange={(e) => setWhy(e.target.value)} placeholder="변경 이유 (개발팀 기록용, 테스트팀에는 안 보여요)" aria-label="변경 이유" />
               <button className="s-btn primary" data-testid="send-version" disabled={busy || !dirty.length || !why.trim()} onClick={send}>
                 {busy ? "보내는 중…" : next + " 보내기"}{dirty.length ? " · 파일 " + dirty.length + "개" : ""}
               </button>
@@ -758,8 +771,9 @@ function pairSlots(vids: CaseVideos | null, v: string): VideoSlot[] | undefined 
   if (!vids) return undefined;
   const x = vids.versions[v];
   const sil = x?.sil_carla ?? x?.sil_esmini ?? null;
+  const local = x?.local_esmini ?? x?.local_python ?? null;  // esmini film, else the local Python world drawn from its trajectory
   return [
-    { key: "local-" + v, title: "로컬 · esmini · " + v, entry: x?.local_esmini ?? null, missing: noEsmini(vids, v) },
+    { key: "local-" + v, title: "로컬 · " + (local?.simulator_kind === "python" ? "Python 월드 (궤적으로 그린 영상)" : "esmini") + " · " + v, entry: local, missing: noEsmini(vids, v) },
     { key: "sil-" + v, title: "클라우드 SIL · " + (sil?.simulator_kind === "esmini" ? "esmini" : "CARLA") + " · " + v, entry: sil, missing: NO_CARLA(v) },
   ];
 }
@@ -819,7 +833,7 @@ function RerunTab({ view, runs, vids, account, onRerun, busy, onDone, now }: {
           <div className="rr-row">
             <div>
               <div className="rr-title">{v} <span className="faint">· {ver.by} · {formatTime(ver.at)}</span></div>
-              <div className="muted">{ver.why}</div>
+              {account.role === "dev" && <div className="muted">{ver.why}</div>}
               <div className="faint mono">{view.scenario} · {view.parameter_value} · seed {view.seed} · SIL 조건</div>
             </div>
             <span className="s-spacer" />
@@ -1015,54 +1029,6 @@ function VerifyTab({ view, runs, vids, account, onRerun, busy, onDone }: {
   );
 }
 
-/** What the dev team changed, version by version, as the test team reads it. */
-function ChangesTab({ view }: { view: CapsuleView }) {
-  const flow = view.flow;
-  if (!flow) return <p className="muted">코드 인계 정보 없음</p>;
-  const latest = flow.versions.at(-1)!.version;
-
-  async function zip(version: string) {
-    const d = await call<{ files: Record<string, string> }>("/v1/capsules/" + view.capsule_key + "/code?version=" + version);
-    downloadZip(view.scenario + "_" + version + ".zip", Object.fromEntries(Object.entries(d.files).map(([p, t]) => [p.replace(/^sil-failure-platform\//, ""), t])));
-  }
-
-  return (
-    <>
-      {flow.versions.length === 1 && <div className="s-callout">아직 수정 버전 없음 · 개발팀이 v1을 고치는 중</div>}
-      {[...flow.versions].reverse().map((v) => {
-        const run = flow.reruns.filter((x) => x.version === v.version && x.id !== "v1-server").at(-1);
-        return (
-          <section key={v.version} className="s-card chg">
-            <div className="chg-head">
-              <b>{v.version}</b>
-              <span className="faint mono">{v.commit}</span>
-              {v.version === "v1"
-                ? <span className="s-pill danger">SIL FAIL</span>
-                : run ? <span className={"s-pill " + (run.verdict === "PASS" ? "success" : "danger")}>{run.source === "carla_pc" ? "CARLA " : ""}{run.verdict}</span>
-                  : <span className="s-pill accent">재실행 대기</span>}
-              <span className="s-spacer" />
-              <span className="faint">{v.by} · {formatTime(v.at)}</span>
-              <button className="s-btn small" onClick={() => zip(v.version)}>⤓ 코드 (.zip)</button>
-            </div>
-            {v.version === "v1" ? <p className="muted chg-why">인계받은 코드 (기준)</p> : <p className="chg-why">{v.why}</p>}
-            {v.changed.length > 0 && (
-              <ul className="chg-files">
-                {v.changed.map((c) => <li key={c.path} className="mono">{c.path.replace(/^sil-failure-platform\//, "")} <span className="faint">L{c.lines.join(", L")}</span></li>)}
-              </ul>
-            )}
-            {v.patch && (
-              <details open={v.version === latest}>
-                <summary className="faint">변경 줄 보기</summary>
-                <pre className="s-pre diff">{diffLines(v.patch)}</pre>
-              </details>
-            )}
-          </section>
-        );
-      })}
-    </>
-  );
-}
-
 /* ───────────────────────── capsule ───────────────────────── */
 
 type CapsuleFile = { name: string; content_type: string; size: number };
@@ -1090,11 +1056,14 @@ function size(n: number) {
 }
 
 /** The capsule as the test team handed it over: what it holds, and its files to take away. */
-function CapsuleTab({ view }: { view: CapsuleView }) {
-  const [data, setData] = useState<{ manifest: CapsuleManifest; files: CapsuleFile[] } | null>(null);
+function CapsuleTab({ view, account }: { view: CapsuleView; account: Account }) {
+  const [raw, setData] = useState<{ manifest: CapsuleManifest; files: CapsuleFile[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const base = "/v1/capsules/" + view.capsule_key + "/capsule";
   useEffect(() => { call<{ manifest: CapsuleManifest; files: CapsuleFile[] }>(base).then(setData).catch((e: Error) => setError(e.message)); }, [base]);
+  // The dev team gets the files the test team left in the capsule when it was sent (캡슐 동봉).
+  const left = new Set(account.role === "dev" ? view.dispatch?.exclude_files ?? [] : []);
+  const data = raw && { ...raw, files: raw.files.filter((f) => !left.has(f.name)) };
 
   async function zipAll() {
     const text = data!.files.filter((f) => !f.name.endsWith(".parquet"));
@@ -1170,5 +1139,231 @@ function CapsuleTab({ view }: { view: CapsuleView }) {
         </section>
       </div>
     </div>
+  );
+}
+
+
+/* ───────────────────────── 캡슐 동봉 (test) · 받은 캡슐 (dev) ───────────────────────── */
+
+/** Honest label for who wrote the analysis: a real LLM only when one is configured; otherwise rules + the mock provider. */
+function AiBadge({ view }: { view: CapsuleView }) {
+  if (!view.llm) return null;
+  return view.llm.real
+    ? <span className="s-pill accent" title="설명 문장만 LLM이 써요. 결론은 실험 결과에서 나와요">LLM · {view.llm.provider}</span>
+    : <span className="s-pill neutral" title="Bedrock 연결 전이라 LLM 대신 mock 제공자를 써요. 결론은 규칙과 실험(시뮬레이션)에서 나와요" data-testid="ai-mock">규칙 기반 + mock LLM (Bedrock 연결 전)</span>;
+}
+
+const RUN_TARGET: Record<Dispatch["run"]["target"], string> = { carla: "CARLA (클라우드 SIL)", local: "로컬 (Python 월드)", both: "CARLA + 로컬 둘 다" };
+const FIXED_FILES = new Set(["manifest.json", "result.json"]);
+
+/** 캡슐 동봉: the test engineer checks and edits the capsule, then sends it to the dev team (전송). Nothing reaches the dev team before that. */
+function BundleTab({ view, vids, account, onDone }: { view: CapsuleView; vids: CaseVideos | null; account: Account; onDone: () => void }) {
+  const d = view.dispatch;
+  const [files, setFiles] = useState<CapsuleFile[] | null>(null);
+  const [form, setForm] = useState<Dispatch | null>(d ?? null);
+  const [dirty, setDirty] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { call<{ files: CapsuleFile[] }>("/v1/capsules/" + view.capsule_key + "/capsule").then((x) => setFiles(x.files)).catch(() => setFiles([])); }, [view.capsule_key]);
+  useEffect(() => { if (!dirty && d) setForm(d); }, [d, dirty]);
+  if (!d || !form) return <p className="muted">이 케이스는 캡슐 동봉 단계 없이 개발팀에 간 케이스예요.</p>;
+  const editable = d.state === "draft" && account.role === "test";
+  const set = (patch: Partial<Dispatch>) => { setForm({ ...form, ...patch }); setDirty(true); };
+  const body = () => ({ by: account.name, notes: form.notes, severity: form.severity, exclude_files: form.exclude_files, evidence: form.evidence, run: form.run });
+
+  async function save() {
+    setBusy("save"); setError(null);
+    try { await call("/v1/capsules/" + view.capsule_key + "/dispatch", { method: "PATCH", body: JSON.stringify(body()) }); setDirty(false); onDone(); }
+    catch (e) { setError(e instanceof Error ? e.message : "저장하지 못했어요"); } finally { setBusy(null); }
+  }
+  async function send() {
+    setBusy("send"); setError(null);
+    try {
+      await call("/v1/capsules/" + view.capsule_key + "/dispatch", { method: "PATCH", body: JSON.stringify(body()) });
+      await call("/v1/capsules/" + view.capsule_key + "/dispatch/send", { method: "POST", body: JSON.stringify({ by: account.name }) });
+      setDirty(false); onDone();
+    } catch (e) { setError(e instanceof Error ? e.message : "전송하지 못했어요"); } finally { setBusy(null); }
+  }
+  const sil = view.result.sil, local = view.result.local;
+  const slots = pairSlots(vids, "v1");
+
+  return (
+    <>
+      {d.state === "sent"
+        ? <div className="s-callout success" data-testid="bundle-sent"><b>개발팀에 전송했어요</b> · {d.sent_by} · {formatTime(d.sent_at)} · 이제 개발팀이 AI 분석과 함께 이 캡슐을 받아요</div>
+        : <div className="s-callout accent" data-testid="bundle-draft"><b>캡슐 동봉 중 · 아직 개발팀에 가지 않았어요</b> · 아래 내용을 확인하고 고친 다음 "개발팀에 전송"을 누르세요</div>}
+      <div className="ov">
+        <div style={{ display: "grid", gap: 12, alignContent: "start" }}>
+          <section className="s-card" data-testid="bundle-form">
+            <h2>개발팀에 전할 내용</h2>
+            <div className="bd-field">
+              <span className="bd-label">심각도</span>
+              <div className="bd-choices" role="radiogroup" aria-label="심각도">
+                {(["high", "medium", "low"] as const).map((k) => (
+                  <label key={k} className={"bd-chip" + (form.severity === k ? " on " + SEVERITY[k].tone : "")}>
+                    <input type="radio" name="severity" checked={form.severity === k} disabled={!editable} onChange={() => set({ severity: k })} /> {SEVERITY[k].label}
+                  </label>
+                ))}
+              </div>
+            </div>
+            <label className="bd-field">
+              <span className="bd-label">메모 (개발팀에 보여요)</span>
+              <textarea className="s-input bd-notes" rows={4} maxLength={2000} value={form.notes} disabled={!editable} data-testid="bundle-notes"
+                placeholder="예: 곡선 진입 직후 차가 바깥 차로로 밀려요. CARLA에서만 재현돼요." onChange={(e) => set({ notes: e.target.value })} />
+            </label>
+            <div className="bd-field">
+              <span className="bd-label">함께 보낼 증거</span>
+              <div className="bd-checks">
+                {(Object.keys(EVIDENCE_LABEL) as (keyof Dispatch["evidence"])[]).map((k) => (
+                  <label key={k}><input type="checkbox" checked={form.evidence[k]} disabled={!editable} onChange={(e) => set({ evidence: { ...form.evidence, [k]: e.target.checked } })} /> {EVIDENCE_LABEL[k]}</label>
+                ))}
+              </div>
+            </div>
+            <div className="bd-field">
+              <span className="bd-label">개발팀 캡슐 실행 설정</span>
+              <div className="bd-row">
+                <select className="s-input" value={form.run.target} disabled={!editable} aria-label="실행 대상" onChange={(e) => set({ run: { ...form.run, target: e.target.value as Dispatch["run"]["target"] } })}>
+                  {(Object.keys(RUN_TARGET) as Dispatch["run"]["target"][]).map((k) => <option key={k} value={k}>{RUN_TARGET[k]}</option>)}
+                </select>
+                <label className="faint">CARLA 반복
+                  <select className="s-input" value={form.run.repeats ?? ""} disabled={!editable} aria-label="CARLA 반복 횟수"
+                    onChange={(e) => set({ run: { ...form.run, repeats: e.target.value ? Number(e.target.value) : null } })}>
+                    <option value="">시나리오 기본값</option>
+                    {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => <option key={n} value={n}>{n}번</option>)}
+                  </select>
+                </label>
+              </div>
+            </div>
+            {error && <p className="s-error">{error}</p>}
+            {editable && (
+              <div className="bd-actions">
+                <button className="s-btn small" disabled={!!busy || !dirty} onClick={save} data-testid="bundle-save">{busy === "save" ? "저장 중…" : dirty ? "임시 저장" : "저장됨"}</button>
+                <span className="s-spacer" />
+                <button className="s-btn primary" disabled={!!busy} onClick={send} data-testid="bundle-send">{busy === "send" ? "보내는 중…" : "개발팀에 전송"}</button>
+              </div>
+            )}
+          </section>
+          <section className="s-card">
+            <h2>캡슐 파일 <span className="faint" style={{ fontWeight: 400 }}>· 체크한 파일만 개발팀에 가요</span></h2>
+            {!files ? <p className="muted">불러오는 중…</p> : (
+              <table className="s-table boxed"><tbody>
+                {files.map((f) => {
+                  const fixed = FIXED_FILES.has(f.name);
+                  const on = fixed || !form.exclude_files.includes(f.name);
+                  return (
+                    <tr key={f.name}>
+                      <td style={{ width: 32 }}><input type="checkbox" aria-label={f.name + " 동봉"} checked={on} disabled={!editable || fixed}
+                        onChange={(e) => set({ exclude_files: e.target.checked ? form.exclude_files.filter((x) => x !== f.name) : [...form.exclude_files, f.name] })} /></td>
+                      <td className="mono">{f.name}{fixed && <span className="faint"> · 항상 포함</span>}</td>
+                      <td className="faint" style={{ width: 90, textAlign: "right" }}>{size(f.size)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody></table>
+            )}
+          </section>
+        </div>
+        <div className="ov-side">
+          <section className="s-card">
+            <h2>실패한 실행</h2>
+            <KpiTable rows={[{ label: "로컬", sub: shortSim(local.simulator), k: kpiOf(local) }, { label: "클라우드 SIL", sub: shortSim(sil.simulator), k: kpiOf(sil) }]} compact />
+          </section>
+          {d.history.length > 0 && (
+            <section className="s-card">
+              <h2>수정 기록</h2>
+              <ul className="bd-history">{[...d.history].reverse().map((h, i) => <li key={i}><span className="faint">{formatTime(h.at)}</span> {h.by} · {h.what}</li>)}</ul>
+            </section>
+          )}
+        </div>
+      </div>
+      {slots && (
+        <section className="s-card">
+          <h2>동봉될 영상 · 로컬 vs 클라우드</h2>
+          <SimVideos slots={slots.filter((sl) => (sl.key.startsWith("local") ? form.evidence.local_video : form.evidence.cloud_video))}
+            note="체크를 끄면 그 영상은 캡슐에 넣지 않아요. 영상은 실행할 때 자동으로 녹화·생성되어 S3에 저장된 것이에요." />
+        </section>
+      )}
+    </>
+  );
+}
+
+/** 받은 캡슐: what the test team sent, and running the capsule from the dev side (CARLA runner queue and/or the local Python world on the server). */
+function ReceivedCapsule({ view, account }: { view: CapsuleView; account: Account }) {
+  const d = view.dispatch!;
+  const [jobs, setJobs] = useState<CarlaStatus["jobs"]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const runs = d.runs ?? [];
+  const live = jobs.some((j) => j.state === "queued" || j.state === "running");
+  useEffect(() => {
+    const load = () => call<CarlaStatus>("/v1/carla/status?capsule_key=" + view.capsule_key).then((s) => setJobs(s.jobs)).catch(() => undefined);
+    load();
+    const timer = window.setInterval(load, live ? 3000 : 10000);
+    return () => window.clearInterval(timer);
+  }, [view.capsule_key, live, runs.length]);
+
+  async function run(target: "carla" | "local" | "both") {
+    setBusy(target); setError(null);
+    try { await call("/v1/capsules/" + view.capsule_key + "/run", { method: "POST", body: JSON.stringify({ by: account.name, target }) }); }
+    catch (e) { setError(e instanceof Error ? e.message : "실행하지 못했어요"); } finally { setBusy(null); }
+  }
+  const sev = SEVERITY[d.severity] ?? SEVERITY.medium;
+  const enclosed = (Object.keys(EVIDENCE_LABEL) as (keyof Dispatch["evidence"])[]).filter((k) => d.evidence?.[k]);
+  const jobOf = (r: CapsuleRun) => jobs.find((j) => j.id === r.job_id);
+  const when = d.state === "sent" ? (d.sent_by ? d.sent_by + " · " + formatTime(d.sent_at) : "캡슐 동봉 이전에 온 케이스") : "";
+
+  return (
+    <section className="s-card" data-testid="received-capsule">
+      <div className="chg-head">
+        <h2 style={{ margin: 0 }}>테스트팀이 보낸 캡슐</h2>
+        <span className={"s-pill " + sev.tone}>심각도 {sev.label}</span>
+        <span className="s-spacer" />
+        <span className="faint">{when}</span>
+      </div>
+      {d.notes ? <p className="rc-notes">{d.notes}</p> : <p className="faint">메모 없음</p>}
+      <p className="faint" style={{ margin: "4px 0 10px" }}>
+        동봉: {enclosed.length ? enclosed.map((k) => EVIDENCE_LABEL[k]).join(" · ") : "기본 파일만"}{d.exclude_files?.length ? " · 빠진 파일 " + d.exclude_files.length + "개" : ""}
+      </p>
+      <div className="rc-run">
+        <b>캡슐 실행</b>
+        <span className="faint">지금 버전 {view.flow?.current ?? "v1"} · 테스트팀 설정: {RUN_TARGET[d.run?.target ?? "carla"]}{d.run?.repeats ? " · CARLA " + d.run.repeats + "번" : ""}</span>
+        <span className="s-spacer" />
+        {(["carla", "local", "both"] as const).map((t) => (
+          <button key={t} className={"s-btn small" + (t === (d.run?.target ?? "carla") ? " primary" : "")} disabled={!!busy || !view.flow} data-testid={"capsule-run-" + t} onClick={() => run(t)}>
+            {busy === t ? "보내는 중…" : t === "carla" ? "CARLA에서 실행" : t === "local" ? "로컬에서 실행" : "둘 다 실행"}
+          </button>
+        ))}
+      </div>
+      {error && <p className="s-error">{error}</p>}
+      {runs.length > 0 && (
+        <table className="s-table boxed" style={{ marginTop: 10 }} data-testid="capsule-runs">
+          <thead><tr><th>실행</th><th>버전</th><th>누가 · 언제</th><th>결과</th><th /></tr></thead>
+          <tbody>
+            {[...runs].reverse().map((r) => {
+              const j = jobOf(r);
+              const verdict = r.target === "carla" ? j?.result?.verdict : r.verdict;
+              const state = r.target === "carla" ? (j ? j.state_label + (j.state === "running" ? " " + Math.round(j.progress * 100) + "%" : "") : "대기") : r.state === "failed" ? "실패" : "완료";
+              return (
+                <tr key={r.id}>
+                  <td>{r.target === "carla" ? "CARLA (실행기)" : "로컬 · Python 월드"}</td>
+                  <td className="mono">{r.version}</td>
+                  <td className="faint">{r.by} · {formatTime(r.at)}</td>
+                  <td>
+                    {verdict ? <span className={"s-pill " + (verdict === "PASS" ? "success" : "danger")}>{verdict}{r.target === "local" && r.contact_s != null ? " · " + r.contact_s + "초" : r.target === "carla" && j?.result?.contact_s != null ? " · " + j.result.contact_s + "초" : ""}</span>
+                      : <span className="faint">{state}</span>}
+                    {r.error && <div className="s-error">{r.error}</div>}
+                  </td>
+                  <td style={{ textAlign: "right" }}>
+                    {r.target === "carla" && r.job_id && <Link className="s-btn small" href={"/jobs/" + r.job_id}>결과 보기</Link>}
+                    {r.target === "local" && r.video && <a className="s-btn small" href={r.video.url} target="_blank" rel="noreferrer" title={r.video.how}>영상</a>}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      <p className="faint" style={{ margin: "8px 0 0" }}>캡슐 실행은 케이스 단계를 바꾸지 않아요. 고친 코드는 '코드' 탭에서 새 버전으로 보내 주세요.</p>
+    </section>
   );
 }

@@ -4,10 +4,11 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { Shell } from "../../../components/Shell";
-import { jobName, jobSource, verdictText, type CarlaJob } from "../../../components/CarlaRunner";
+import { jobName, jobSource, verdictText, type CarlaJob, type JobVideo } from "../../../components/CarlaRunner";
+import { SimVideos, type VideoSlot } from "../../../components/SimVideos";
 import { ResultDetails } from "../../../components/ResultDetails";
 import { HOME, type Account } from "../../../lib/account";
-import { call, formatTime } from "../../../lib/handoff";
+import { call, formatTime, type VideoEntry } from "../../../lib/handoff";
 
 /** One page per CARLA job, for any uploaded scenario: the verdict, the video, the AI analysis and the repeats table. */
 export default function JobResultPage() {
@@ -45,12 +46,15 @@ function JobResult({ id, account }: { id: string; account: Account }) {
   if (!job) return <><p><Link href={back}>{backLabel}</Link></p><p className="faint">불러오는 중…</p></>;
 
   const r = job.result;
-  const changes = job.changed.flatMap((c) => c.constants.map((k) => k.name + " " + k.from + " → " + k.to));
+  // The test team sees results, not what the dev team changed in the code (only the dev team reads the change).
+  const isDev = account.role === "dev";
+  const changes = isDev ? job.changed.flatMap((c) => c.constants.map((k) => k.name + " " + k.from + " → " + k.to)) : [];
+  const lines = isDev || job.baseline ? job.analysis : job.analysis.filter((line) => !line.startsWith("코드:"));
   async function openCase() {
     setBusy(true);
     setError(null);
     try {
-      const got = await call<{ capsule_key: string }>("/v1/carla/jobs/" + id + "/case", { method: "POST" });
+      const got = await call<{ capsule_key: string }>("/v1/carla/jobs/" + id + "/case?by=" + encodeURIComponent(account.name), { method: "POST" });
       router.push("/cases/" + got.capsule_key);
     } catch (e) {
       setError(e instanceof Error ? e.message : "케이스를 열지 못했어요");
@@ -97,18 +101,12 @@ function JobResult({ id, account }: { id: string; account: Account }) {
         </div>
       )}
 
-      {r && job.video && (
-        <div className="s-card" data-testid="job-video-card">
-          <h2 style={{ marginTop: 0 }}>CARLA 영상</h2>
-          <video src={job.video.url} controls muted playsInline autoPlay preload="auto" className="sv-video jr-video" data-testid="carla-job-video" />
-          <div className="faint" style={{ marginTop: 6 }}>실제 CARLA 녹화 · {job.video.simulator_label} · 자차 추적 카메라 · {job.video.duration_s}초{job.wall_s != null ? " · 실행 " + job.wall_s + "초" : ""}</div>
-        </div>
-      )}
+      {r && (job.video || job.local_video || job.xsim_key) && <JobVideos job={job} />}
 
-      {r && job.analysis.length > 0 && (
+      {r && lines.length > 0 && (
         <div className="s-card" data-testid="job-analysis">
           <h2 style={{ marginTop: 0 }}>분석</h2>
-          <ul className="cr-analysis">{job.analysis.map((line, i) => <li key={i}>{line}</li>)}</ul>
+          <ul className="cr-analysis">{lines.map((line, i) => <li key={i}>{line}</li>)}</ul>
         </div>
       )}
 
@@ -123,7 +121,7 @@ function JobResult({ id, account }: { id: string; account: Account }) {
         <div className="s-card" data-testid="job-case">
           {job.case_note && <p className="faint" style={{ marginTop: 0 }}>{job.case_note}</p>}
           {job.case_key && <Link className="s-btn small" href={"/cases/" + job.case_key}>케이스 보기 ({job.case_key})</Link>}
-          {canOpenCase && <button className="s-btn primary small" data-testid="carla-open-case" disabled={busy} onClick={openCase}>{busy ? "여는 중…" : "케이스로 열기 (AI 분석 → 개발팀)"}</button>}
+          {canOpenCase && <button className="s-btn primary small" data-testid="carla-open-case" disabled={busy} onClick={openCase}>{busy ? "여는 중…" : "케이스로 열기 (캡슐 동봉 → 개발팀에 전송)"}</button>}
           {error && <p className="s-error">{error}</p>}
         </div>
       )}
@@ -137,5 +135,46 @@ function JobResult({ id, account }: { id: string; account: Account }) {
         </details>
       </div>
     </>
+  );
+}
+
+/** A job's recording as a SimVideos entry. Older jobs keep only id/url/label/duration: the verdict then comes from the job's own result. */
+function entryOf(v: JobVideo, job: CarlaJob, level: "local" | "sil"): VideoEntry {
+  const r = job.result;
+  const own = level === "sil" ? { verdict: r?.verdict ?? null, contact_s: r?.contact_s ?? null, min_gap_m: r?.min_gap_m ?? null, brake_request_s: r?.brake_request_s ?? null }
+    : { verdict: (job.predicted?.verdict as "PASS" | "FAIL" | undefined) ?? null, contact_s: job.predicted?.contact_s ?? null, min_gap_m: job.predicted?.min_gap_m ?? null, brake_request_s: null };
+  return {
+    id: v.id ?? level, file: "", scenario: job.scenario, value: job.value, seed: job.seed, level, simulator_kind: level === "sil" ? "carla" : "python",
+    simulator: v.simulator ?? "", simulator_label: v.simulator_label ?? "", stack_settings: {}, settings_label: v.settings_label ?? "", code_sha: job.code_sha,
+    verdict: (v.verdict as "PASS" | "FAIL" | null | undefined) ?? own.verdict, contact_s: v.verdict ? v.contact_s ?? null : own.contact_s, contact_speed_mps: null,
+    min_gap_m: v.verdict ? v.min_gap_m ?? null : own.min_gap_m, brake_request_s: v.brake_request_s ?? own.brake_request_s,
+    t0: v.t0 ?? 0, fps: 20, duration_s: v.duration_s ?? 0, how: v.how ?? "", recorded_at: "", url: v.url ?? "", bytes: 0,
+    source: level === "sil" ? "carla_runner" : "local_renderer", source_label: v.source_label ?? "", seeded: false, capsule_key: null, version: null, object_key: v.object_key ?? "",
+  };
+}
+
+/** Local next to cloud for one job, on one timeline: the local Python world (drawn from its trajectory) and the real CARLA recording. */
+function JobVideos({ job }: { job: CarlaJob }) {
+  const [asked, setAsked] = useState(false);
+  const [local, setLocal] = useState<JobVideo | null>(job.local_video ?? null);
+  const [why, setWhy] = useState<string | null>(null);
+  useEffect(() => { if (job.local_video) setLocal(job.local_video); }, [job.local_video]);
+  useEffect(() => {
+    // Jobs finished before the local video was drawn automatically get it drawn once, on the server, the first time anyone opens them.
+    if (asked || local?.url || !job.xsim_key || job.state !== "done") return;
+    setAsked(true);
+    call<JobVideo>("/v1/carla/jobs/" + job.id + "/local-video", { method: "POST" }).then(setLocal).catch((e: Error) => setWhy(e.message));
+  }, [asked, local, job]);
+  const slots: VideoSlot[] = [
+    { key: "local", title: "로컬 · Python 월드 (궤적으로 그린 영상)", entry: local?.url ? entryOf(local, job, "local") : null,
+      missing: local?.error ? "로컬 영상을 만들지 못했어요: " + local.error : why ? "로컬 영상 없음: " + why : job.xsim_key ? "로컬 영상 그리는 중…" : "이 작업은 로컬 영상이 없어요 (zip 시나리오만 자동으로 그려요)" },
+    { key: "sil", title: "클라우드 SIL · CARLA (실제 녹화)", entry: job.video?.url ? entryOf(job.video, job, "sil") : null, missing: "CARLA 영상 없음" },
+  ];
+  return (
+    <div className="s-card" data-testid="job-video-card">
+      <h2 style={{ marginTop: 0 }}>리플레이 · 로컬 vs 클라우드</h2>
+      <SimVideos slots={slots} note={"왼쪽은 같은 코드를 로컬 Python 월드(차량 모델)로 돌린 결과를 서버가 틱마다 위에서 본 그림으로 그린 영상이고, 오른쪽은 CARLA 실행기가 실제 CARLA에서 자동 녹화한 영상이에요. 둘 다 S3에 저장돼요."
+        + (job.wall_s != null ? " · CARLA 실행 " + job.wall_s + "초" : "")} />
+    </div>
   );
 }

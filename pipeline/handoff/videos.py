@@ -37,10 +37,12 @@ FONTS = (os.environ.get("HANDOFF_VIDEO_FONT", ""), "/usr/share/fonts/truetype/de
 HOW = {
     "carla_runner": "CARLA 러너가 이 실행을 돌리면서 자차 추적 카메라로 자동 녹화해 올렸어요(틱마다 한 장).",
     "esmini_renderer": "서버가 이 버전의 코드를 esmini로 한 번 더 돌리면서 자동으로 찍었어요(GPU 없이 Xvfb 소프트웨어 렌더링). 서버 재실행 판정은 Python 월드라 이 영상의 판정과 다를 수 있어요.",
+    "local_renderer": "서버가 같은 코드를 로컬 Python 월드(차량 모델)로 돌린 결과를, 틱마다 위에서 본 그림으로 자동으로 그렸어요. 3D 시뮬레이터 녹화가 아니라 그 실행의 궤적을 그린 영상이에요.",
 }
 SOURCES = {
     "carla_runner": "CARLA 러너 (테스트 PC, CARLA 0.9.16)",
     "esmini_renderer": "esmini 자동 렌더러 (서버, Xvfb 소프트웨어 렌더링)",
+    "local_renderer": "로컬 실행 궤적 렌더러 (서버, Python 월드 결과를 위에서 본 그림)",
 }
 
 
@@ -54,7 +56,8 @@ def code_sha(overrides: dict[str, str]) -> str:
 
 
 def kind_of(simulator: str) -> str:
-    return "carla" if str(simulator).lower().startswith("carla") else "esmini"
+    name = str(simulator).lower()
+    return "carla" if name.startswith("carla") else "python" if name.startswith("python") else "esmini"
 
 
 def store_of(services):
@@ -91,6 +94,7 @@ def _esc(text: str) -> str:
 def labels(meta: dict) -> tuple[str, str]:
     kind = kind_of(meta["simulator"])
     sim = (f"CARLA {meta.get('server_version', '')} {str(meta.get('town', '')).split('/')[-1]}".strip() if kind == "carla"
+           else "Python world (local vehicle model)" if kind == "python"
            else f"esmini {str(meta.get('esmini', '')).split()[0] if meta.get('esmini') else ''}".strip())
     level = meta.get("conditions") or ("SIL conditions (lidar 10 Hz, occlusion, brake lag, wet)" if meta["level"] == "sil" else "local, ideal conditions")
     code = meta.get("code_label") or ("stack as sent (v1)" if meta.get("code_sha") == code_sha({}) else f"code {meta.get('code_sha')}")

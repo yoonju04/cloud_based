@@ -52,8 +52,9 @@ function askLine(skill: string, d: Record<string, any>) {
 }
 
 /** The real A2A exchanges of a case: who asked whom for what, the answer with its sources, artifacts, raw JSON. */
-export function A2APanel({ capsuleKey, refresh }: { capsuleKey: string; refresh?: number }) {
-  const [tasks, setTasks] = useState<A2ATask[] | null>(null);
+export function A2APanel({ capsuleKey, refresh, hideSkills }: { capsuleKey: string; refresh?: number; hideSkills?: string[] }) {
+  const [all, setTasks] = useState<A2ATask[] | null>(null);
+  const tasks = all && hideSkills ? all.filter((t) => !hideSkills.includes(t.skill)) : all;
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;

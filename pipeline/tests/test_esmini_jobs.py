@@ -28,6 +28,7 @@ def client(tmp_path, monkeypatch):
 
 def case(client) -> str:
     key = client.post("/v1/integrations/simphera/runs/cut_in_carla_sil").json()["capsule_key"]
+    client.post(f"/v1/capsules/{key}/dispatch/send", json={"by": "정윤주"})  # 캡슐 동봉 → 전송 (the dev team gets it now)
     process_one(client.services)
     return key
 

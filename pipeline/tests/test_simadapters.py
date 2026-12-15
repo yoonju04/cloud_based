@@ -199,6 +199,7 @@ def test_runner_job_and_case_record_the_carla_adapter(client):
     assert done["state"] == "done" and done["result"]["contact_s"] == 4.675 and done["result"]["verdict"] == "FAIL"
     assert done["adapter"]["simulator_id"] == "carla" and done["adapter"]["adapter_version"] == registry.get("carla").version
     case = client.post(f"/v1/carla/jobs/{job['id']}/case").json()
+    client.post(f"/v1/capsules/{case['capsule_key']}/dispatch/send", json={"by": "정윤주"})  # 캡슐 동봉 → 전송 (the dev team gets it now)
     process_one(client.services)
     view = client.get(f"/v1/capsules/{case['capsule_key']}").json()
     assert view["adapters"]["sil"]["simulator_id"] == "carla" and view["adapters"]["sil"]["recorded"] is True

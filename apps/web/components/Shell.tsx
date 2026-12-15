@@ -8,12 +8,15 @@ import { HOME, lastSeen, markSeen, signOut, useAccount, type Account, type Role 
 import { call, caseName, formatTime, type HandoffEvent } from "../lib/handoff";
 
 // Which handoff steps each team has to hear about.
-const FOR: Record<Role, HandoffEvent["step"][]> = { dev: ["AnalysisReady", "RerunDone"], test: ["VersionSent", "RerunDone"] };
+// The dev team hears about a case when the test team sends its capsule (전송), not while the test team is still bundling it.
+const FOR: Record<Role, HandoffEvent["step"][]> = { dev: ["CapsuleSent", "RerunDone"], test: ["VersionSent", "RerunDone"] };
 
 function describe(event: HandoffEvent): { title: string; detail: string } {
   const name = caseName(event);
   if (event.step === "AnalysisReady") return { title: "고칠 케이스가 왔어요 (AI 분석 끝)", detail: name + " · " + event.reason };
-  if (event.step === "VersionSent") return { title: "새 버전이 왔어요 — 재실행해 주세요", detail: name + " · " + event.reason };
+  if (event.step === "CapsuleSent") return { title: "테스트팀이 캡슐을 보냈어요 (AI 분석 포함)", detail: name + " · " + event.reason };
+  // The test team sees only that a new version came, not what was changed (reason is "by: v2 · why").
+  if (event.step === "VersionSent") return { title: "새 버전이 왔어요 — 재실행해 주세요", detail: name + " · " + event.reason.split(" · ")[0] };
   if (event.step === "RerunDone") return event.reason.includes(" PASS")
     ? { title: "재실행 PASS — 통과했어요", detail: name + " · " + event.reason }
     : { title: "재실행 FAIL — 다시 고쳐야 해요", detail: name + " · " + event.reason };

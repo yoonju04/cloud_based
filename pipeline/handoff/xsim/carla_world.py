@@ -100,6 +100,26 @@ class NoSensor:
         return None
 
 
+class SpotTaken(RuntimeError):
+    pass
+
+
+def clear_leftovers(world, mine) -> int:
+    """Remove cars and sensors that a run which was cut off (timeout, crash, closed window) left in CARLA.
+    Nothing else removes them: CARLA keeps an actor when its client dies, and the spot stays blocked for every later run."""
+    ours, gone = {a.id for a in mine}, 0
+    actors = world.get_actors()
+    for kind in ("sensor.*", "vehicle.*"):
+        for actor in actors.filter(kind):
+            if actor.id not in ours:
+                try:
+                    gone += bool(actor.destroy())
+                except RuntimeError:
+                    pass
+    world.tick()
+    return gone
+
+
 class CarlaXWorld:
     def __init__(self, sc: XScenario, *, frames_dir: Path | None = None) -> None:
         import carla  # type: ignore
@@ -115,13 +135,27 @@ class CarlaXWorld:
             self.world = self.client.load_world(town)
         settings = self.world.get_settings()
         self._before = (settings.synchronous_mode, settings.fixed_delta_seconds)
-        settings.synchronous_mode, settings.fixed_delta_seconds = True, DT_S
-        self.world.apply_settings(settings)
+        self.camera = None
         try:
-            self._build()
+            self._step_by_step()
+            try:
+                self._build()
+            except SpotTaken:  # still blocked after the leftover cars were removed: start from a fresh map, once
+                print("the spot is still taken: reloading the map", flush=True)
+                self._actors = []  # the reload removes them
+                settings.synchronous_mode, settings.fixed_delta_seconds = False, None
+                self.world.apply_settings(settings)
+                self.world = self.client.reload_world()
+                self._step_by_step()
+                self._build()
         except Exception:
             self.close()
             raise
+
+    def _step_by_step(self) -> None:
+        settings = self.world.get_settings()
+        settings.synchronous_mode, settings.fixed_delta_seconds = True, DT_S
+        self.world.apply_settings(settings)
 
     # ---- geometry
     def _route(self):
@@ -236,13 +270,15 @@ class CarlaXWorld:
     def _spawn(self, bp, s: float, lateral: float):
         actor = None
         pose = self.pose(s, lateral, 0.5)
-        for _ in range(20):
+        for attempt in range(20):
             actor = self.world.try_spawn_actor(bp, pose)
             if actor is not None:
                 break
+            if attempt == 5:  # a car this client just destroyed is gone by now, so it is somebody else's
+                print(f"the spot is taken: removed {clear_leftovers(self.world, self._actors)} leftover actors", flush=True)
             self.world.tick()
         if actor is None:
-            raise RuntimeError("차를 놓을 자리가 막혀 있어요. CARLA 맵을 다시 불러온 뒤 다시 실행하세요.")
+            raise SpotTaken("차를 놓을 자리가 막혀 있어요. CARLA 맵을 다시 불러온 뒤 다시 실행하세요.")
         self._actors.append(actor)
         return actor
 

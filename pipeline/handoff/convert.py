@@ -88,16 +88,20 @@ def convert_tree(root: Path, out: Path, *, revision: str | None = None, tenant_i
     return written
 
 
-def capsule_from_sil_run(path: Path, *, tenant_id: str = "demo") -> Capsule:
-    """A SIL run that came without its local run. The developer's own simulator makes that one."""
+def capsule_from_sil_run(path: Path, *, tenant_id: str = "demo", local_run: dict | None = None) -> Capsule:
+    """A SIL run that came without its local run. The developer's own simulator makes that one
+    (or the caller passes it: a scenario that came with its own code and scene, e.g. a handed-over zip)."""
     from handoff.reproduction import own_local_run, simulator_kind
 
     record = json.loads(path.read_text(encoding="utf-8"))
     record["ticks"] = _load_ticks(path, record)
     if not record["ticks"]:
         raise ValueError(f"{path.name} has no ticks")
-    local, value = own_local_run(record)
-    common = {"scenario": record["scenario"], "parameter": SCENARIOS[record["scenario"]]["parameter"], "parameter_value": value,
+    if local_run is not None:
+        local, value = local_run, record.get("value")
+    else:
+        local, value = own_local_run(record)
+    common = {"scenario": record["scenario"], "parameter": SCENARIOS.get(record["scenario"], {}).get("parameter", "sweep_value"), "parameter_value": value,
               "backend": simulator_kind(record["simulator"])}
     return _build({"path": Path("own_local_run"), "data": local, "ticks": local["ticks"], **common},
                   {"path": path, "data": record, "ticks": record["ticks"], **common}, revision=source_revision(), tenant_id=tenant_id)

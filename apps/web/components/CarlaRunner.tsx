@@ -123,7 +123,7 @@ export function JobCard({ job, open, onChange }: { job: CarlaJob; open?: boolean
               {job.case_note && <p className="faint">{job.case_note}</p>}
               {job.case_key ? (
                 <button className="s-btn small" onClick={() => router.push("/cases/" + job.case_key)}>케이스 보기 ({job.case_key})</button>
-              ) : r.verdict === "FAIL" && job.origin === "handover" && job.baseline && !job.details ? (
+              ) : r.verdict === "FAIL" && job.origin === "handover" && job.baseline ? (
                 <button className="s-btn primary small" data-testid="carla-open-case" disabled={busy} onClick={openCase}>{busy ? "여는 중…" : "케이스로 열기 (AI 분석 → 개발팀)"}</button>
               ) : null}
               {error && <p className="s-error">{error}</p>}

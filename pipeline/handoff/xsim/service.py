@@ -51,6 +51,11 @@ def handover_extra(key: str, name: str, kind: str, source: str) -> dict:
             "repeats": JOB_REPEATS.get(key, 1), "label": name}
 
 
+def local_run(job: dict) -> dict:
+    source = (job.get("overrides") or {}).get(path_of(job["scenario"])) or S.demo_source(job["scenario"], "v1")
+    return S.run_local(job["scenario"], job.get("value"), source, backend="python", seed=int(job.get("seed") or 0), code_label=job.get("filename") or "")
+
+
 def expected_frames(key: str, value) -> int:
     from handoff.xsim.common import DT_S
 
@@ -80,10 +85,7 @@ def _metric(label: str, value, unit: str = "") -> dict | None:
 def details(run: dict) -> dict:
     """The generic result block the web renders for any scenario: fail type and reason, metrics, optional repeats table."""
     s = summary(run)
-    metrics = [m for m in (_metric("실패 유형", s["kind_text"]), _metric("최대 횡가속도", s["max_lateral_accel_mps2"], "m/s²"),
-                           _metric("이번 틱이 아닌 센서 값을 읽은 횟수", s["stale_reads"], "번"), _metric("정지 위치 앞차까지", s["stop_gap_m"], "m")) if m]
-    out = {"fail_reason": run.get("fail_reason"), "metrics": metrics, "repeats": None,
-           "local_package": {"create": True, "label": "로컬 재현 패키지 (이 CARLA 실행에서 뽑은 조건으로 esmini에서도 같은 실패)"}}
+    out = {"fail_reason": run.get("fail_reason"), "metrics": [], "repeats": None, "local_package": None}
     reps = s["repeats"]
     if reps and (reps.get("n") or 0) > 1:
         cols = [("verdict", "판정", ""), ("contact_s", "충돌", "초"), ("min_gap_m", "최소 간격", "m"), ("brake_request_s", "제동 요청", "초"),

@@ -42,9 +42,7 @@ def test_xsim_handover_runs_in_carla_then_becomes_a_local_reproduction_package(c
     assert done["state"] == "done" and done["result"]["verdict"] == "FAIL", done["message"]
     rp = done["details"]["repeats"]
     assert rp["label"] == "같은 조건 반복 실행 시 판정 불일치율" and len(rp["rows"]) == 5 and rp["columns"][0]["key"] == "verdict"
-    assert any(m["label"] == "실패 유형" for m in done["details"]["metrics"])
-    assert any("판정 불일치율" in line for line in done["analysis"]) and "반복 5번" in done["message"]
-    assert client.post(f"/v1/carla/jobs/{job['id']}/case").status_code == 409
+    assert "반복 5번" in done["message"] and any("Python 월드 예측: PASS" in line for line in done["analysis"])
 
     cap = client.post(f"/v1/carla/jobs/{job['id']}/local-package").json()
     assert cap["race"]["stale_reads"] > 0
@@ -59,3 +57,21 @@ def test_xsim_handover_rejects_code_without_controller(client):
     blob = build_zip("curve_evasive", None, "print(1)\n")
     bad = client.post("/v1/handovers", json={"by": "전수빈", "run_id": "cut_in_carla_sil", "filename": "x.zip", "content": base64.b64encode(blob).decode(), "encoding": "base64"})
     assert bad.status_code == 422 and "Controller" in bad.json()["detail"]
+
+
+def test_xsim_job_opens_a_case_with_the_generic_analysis_and_its_own_local_package(client):
+    from handoff.workflow import process_one
+
+    v1 = S.demo_source("sensor_race", "v1")
+    job = client.post("/v1/handovers", json={"by": "전수빈", "run_id": "cut_in_carla_sil", "filename": "sensor_race_v1.zip",
+                                             "content": base64.b64encode(build_zip("sensor_race", None, v1)).decode(), "encoding": "base64"}).json()
+    got = claim(client)
+    client.post(f"/v1/runner/jobs/{job['id']}/result", json={"runner_id": "pc-1", "run": xsim_result(got["bundle"])}, headers=AUTH)
+    case = client.post(f"/v1/carla/jobs/{job['id']}/case").json()
+    process_one(client.services)
+    view = client.get(f"/v1/capsules/{case['capsule_key']}").json()
+    a = view["flow"]["analyses"][-1]
+    assert a["kpi"]["local"]["verdict"] == "PASS" and a["kpi"]["sil"]["verdict"] == "FAIL"
+    z = zipfile.ZipFile(io.BytesIO(client.get(f"/v1/capsules/{case['capsule_key']}/local-package").content))
+    root = z.namelist()[0].split("/")[0]
+    assert json.loads(z.read(f"{root}/capsule.json"))["race"]["sensor_lags"]

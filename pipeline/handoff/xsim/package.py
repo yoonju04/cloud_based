@@ -76,7 +76,7 @@ def _readme(key: str, sc, capsule: dict | None, label: str) -> str:
     if capsule is None:
         return common + """
 ## 기대 결과
-보통 로컬 조건(운동학 차량 모델, 센서 값이 항상 이번 틱 것)에서 PASS가 나와요. 이 코드를 사이트의 "1. 코드 인계"에 올리면
+보통 로컬 조건(운동학 차량 모델, 센서 값이 항상 이번 틱 것)에서 PASS가 나와요. 이 zip을 그대로 사이트의 "1. 코드 인계"에 올리면
 테스트팀 CARLA(실제 차량 물리, 실제 센서 스레드)에서 돌려요.
 """
     carla = capsule["carla"]
@@ -111,11 +111,11 @@ def _readme(key: str, sc, capsule: dict | None, label: str) -> str:
     return common + extra
 
 
-def build_zip(key: str, value: float | None, controller: str, *, capsule: dict | None = None, label: str = "") -> bytes:
+def build_zip(key: str, value: float | None, controller: str, *, capsule: dict | None = None, label: str = "", root: str | None = None) -> bytes:
     sc = S.build(key, value)
     road = sc.road()
     buf = io.BytesIO()
-    root = f"xsim_{key}" + ("_capsule" if capsule else "_dev")
+    root = root or (f"xsim_{key}" + ("_capsule" if capsule else "_dev"))
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(f"{root}/handoff/__init__.py", "")
         for f in FILES:

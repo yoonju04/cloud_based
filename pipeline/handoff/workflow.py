@@ -480,6 +480,13 @@ def local_package(services: Services, key: str, tenant: str, *, version: str | N
         if record is None:
             raise NotWaiting("이 케이스는 아직 AI 분석이 끝나지 않았어요")
         data, capsule = record.data, _load(services, row)
+    pointer = f"{tenant}/cases/{key}/scene_package.json"
+    if services.objects.exists(pointer):  # a case opened from a handed-over zip that carried its own scene
+        from handoff import carla_jobs
+        from handoff.xsim import service as xsim
+
+        job = carla_jobs.get_job(services, tenant, json.loads(services.objects.get_bytes(pointer))["job_id"])
+        return xsim.package(services, tenant, job)
     m = capsule.manifest
     find = lambda level, kind, sha: video_index.lookup(services, tenant, m.scenario.key, m.scenario.parameter_value, m.seed, level, kind, sha)  # noqa: E731
     name, blob, _case = localpkg.build_zip(data, capsule, version=version, variant=variant, find_video=find)

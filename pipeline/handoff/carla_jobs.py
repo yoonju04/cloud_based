@@ -343,7 +343,7 @@ def complete(services, tenant: str, job_id: str, runner_id: str, run: dict) -> d
     if job.get("xsim_key"):
         from handoff.xsim import service as xsim
 
-        lines, xs = xsim.analysis(job, run, result), xsim.details(run)
+        lines, xs = analysis(job, run, result), xsim.details(run)
     else:
         lines = analysis(job, run, result)
     session = _session(services, tenant)
@@ -406,7 +406,9 @@ def analysis(job: dict, run: dict, r: dict) -> list[str]:
     from handoff import codeflow, upload
 
     rec = run.get("recording") or {}
-    out = [f"실제 CARLA {rec.get('server_version', '')} {str(rec.get('town', '')).split('/')[-1]} · SIL 조건(라이다 10 Hz, 가림, 제동 지연, 젖은 노면) · "
+    real = run.get("realism") if isinstance(run.get("realism"), dict) else {}
+    cond = (f"SIL 조건({real['road']}, 동기 모드 dt {real.get('dt')} s)" if real.get("road") else "SIL 조건(라이다 10 Hz, 가림, 제동 지연, 젖은 노면)")
+    out = [f"실제 CARLA {rec.get('server_version', '')} {str(rec.get('town', '')).split('/')[-1]} · {cond} · "
            f"{job['scenario']} 값 {job['value']} · seed {job['seed']} · 시뮬레이션 {r['ticks']}틱"]
     if r["verdict"] == "FAIL":
         out.append(f"판정 FAIL: {r['contact_s']}초에 충돌 (충돌 순간 상대속도 {r['contact_speed_mps']} m/s)")
@@ -416,12 +418,13 @@ def analysis(job: dict, run: dict, r: dict) -> list[str]:
         out.append(f"최소 TTC {r['min_ttc_s']}초 (내 차로 안의 차 기준, 충돌 전까지)")
     sources = codeflow.base_sources()
     sources.update(job.get("overrides") or {})
-    out += upload.timing(run.get("ticks") or [], codeflow.kpi(run), sources[codeflow.STACK])
+    if not job.get("xsim_key"):  # timing lines read the repository stack; a zip brings its own controller
+        out += upload.timing(run.get("ticks") or [], codeflow.kpi(run), sources[codeflow.STACK])
     changes = [f"{c['path'].split('/')[-1]} {k['name']} {k['from']} → {k['to']}" for c in job.get("changed") or [] for k in c["constants"]]
     if job.get("origin") == "version":
         out.append(f"코드: 케이스 {job['version']} (코드 {job['code_sha']})")
-    elif not job.get("overrides"):
-        out.append(f"코드: 저장소 기준 코드와 같음 (코드 {job['code_sha']})")
+    elif job.get("baseline", not job.get("overrides")):
+        out.append(f"코드: 기준 코드(v1)와 같음 (코드 {job['code_sha']})")
     else:
         out.append("코드: " + (", ".join(changes) if changes else "함수 본문이 바뀜") + f" (코드 {job['code_sha']})")
     p = job.get("predicted")
@@ -500,8 +503,6 @@ def open_case(services, tenant: str, job_id: str) -> dict:
         raise JobError("없는 작업이에요")
     if job["state"] != "done" or (job["result"] or {}).get("verdict") != "FAIL":
         raise JobError("CARLA에서 FAIL한 실행만 케이스로 열 수 있어요")
-    if job.get("xsim_key"):
-        raise JobError("이 작업은 케이스 대신 '로컬 재현 패키지'로 이어져요")
     if not job["baseline"]:
         raise JobError("케이스는 저장소 기준 코드(v1)로 돌린 실행만 열 수 있어요. 바뀐 코드는 케이스 안에서 새 버전으로 보내 주세요")
     if job["case_key"]:
@@ -511,12 +512,22 @@ def open_case(services, tenant: str, job_id: str) -> dict:
     with tempfile.TemporaryDirectory(prefix="handover-") as tmp:
         path = Path(tmp) / f"handover_{job_id}.json"
         path.write_text(json.dumps(run), encoding="utf-8")
-        accepted = submit(services, capsule_from_sil_run(path, tenant_id=tenant))
+        local = None
+        if job.get("xsim_key"):  # the zip brought its own scene and code: its local run is that code in the local world
+            from handoff.xsim import service as xsim
+
+            local = xsim.local_run(job)
+        accepted = submit(services, capsule_from_sil_run(path, tenant_id=tenant, local_run=local))
     session = _session(services, tenant)
     try:
         row = session.get(CarlaJobRecord, job_id)
         data = dict(row.data or {})
         data["case_key"] = accepted["capsule_key"]
+        if job.get("xsim_key"):  # the case's local package is built from this CARLA run (handoff.xsim.package)
+            from handoff.xsim import service as xsim
+
+            xsim.capsule(services, tenant, job)
+            services.objects.put_bytes(f"{tenant}/cases/{accepted['capsule_key']}/scene_package.json", json.dumps({"job_id": job_id}).encode(), "application/json")
         row.data = data
         _log(row, f"케이스로 열었어요: {accepted['capsule_key']} (AI 분석 시작)")
         session.commit()

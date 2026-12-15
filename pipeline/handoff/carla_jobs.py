@@ -160,6 +160,21 @@ def enqueue(services, tenant: str, *, origin: str, scenario: str, value, seed: i
         session.close()
 
 
+def cancel_queued(services, tenant: str, job_id: str, why: str) -> bool:
+    """A job nobody has claimed yet is closed as failed so the runner never takes it. A running job is left alone."""
+    session = _session(services, tenant)
+    try:
+        row = session.get(CarlaJobRecord, job_id)
+        if row is None or row.tenant_id != tenant or row.state != "queued":
+            return False
+        row.state, row.finished_at, row.updated_at, row.message = "failed", _now(), _now(), why
+        _log(row, why, who="server")
+        session.commit()
+        return True
+    finally:
+        session.close()
+
+
 def enqueue_version(services, key: str, tenant: str, version: str, by: str) -> dict | None:
     """A new case version also goes to the CARLA runner (stage 5 then gets a real CARLA rerun)."""
     from handoff import codeflow
@@ -232,7 +247,7 @@ def claim(services, tenant: str, runner_id: str) -> dict | None:
         from handoff.xsim import service as xsim
 
         if xsim.S.is_xsim(row.scenario):
-            bundle.update(repeats=xsim.JOB_REPEATS.get(row.scenario, 1), label=row.data.get("filename") or row.version or "")
+            bundle.update(repeats=int(row.data.get("repeats") or xsim.JOB_REPEATS.get(row.scenario, 1)), label=row.data.get("filename") or row.version or "")
         return {"job": view(row), "bundle": bundle, "level": row.level, "expected_frames": expected_frames(row.scenario, row.value)}
     finally:
         session.close()
@@ -344,18 +359,24 @@ def complete(services, tenant: str, job_id: str, runner_id: str, run: dict) -> d
     xs = None
     from handoff.xsim import service as xsim
 
+    local_video = None
     if xsim.S.is_xsim(job["scenario"]):
         lines, xs = analysis(job, run, result), xsim.details(run)
+        try:  # the local side's video next to CARLA's: same code in the local Python world, drawn from its trajectory
+            local_video = xsim.local_video(services, tenant, {**job, "overrides": _overrides(services, tenant, job_id)})
+        except Exception as exc:  # a video never fails the job
+            local_video = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
     else:
         lines = analysis(job, run, result)
     session = _session(services, tenant)
     try:
         row = session.get(CarlaJobRecord, job_id)
         data = dict(row.data or {})
-        data.update(result=result, analysis=lines, video={k: video.get(k) for k in ("id", "url", "simulator_label", "duration_s", "bytes", "object_key", "t0")},
+        data.update(result=result, analysis=lines, video=_video_brief(video),
                     wall_s=(run.get("recording") or {}).get("wall_s"), server_version=(run.get("recording") or {}).get("server_version"),
                     town=(run.get("recording") or {}).get("town"), case_note=case_note,
-                    adapter=carla.stamp(str(run.get("simulator") or "")).model_dump(), details=xs)
+                    adapter=carla.stamp(str(run.get("simulator") or "")).model_dump(), details=xs,
+                    local_video=_video_brief(local_video))
         row.data = data
         row.state, row.progress, row.finished_at, row.updated_at = "done", 1.0, _now(), _now()
         row.message = (f"완료: FAIL · {result['contact_s']}초 충돌" if result["verdict"] == "FAIL" else f"완료: PASS · 최소 간격 {result['min_gap_m']} m")
@@ -373,6 +394,10 @@ def _into_case(services, tenant: str, job: dict, run: dict, clip: dict) -> tuple
     """A version job whose case waits at 재실행 for that version: the CARLA result is that rerun (same checks as the stage-5 upload)."""
     from handoff import videos, workflow
 
+    if job.get("origin") == "capsule_run":  # the developer's own run of the capsule: shown with the case, never counted as the test team's rerun
+        return None, f"개발팀 캡슐 실행 ({job['version']}) · 케이스 단계는 그대로예요"
+    if job.get("origin") == "sweep":  # one point of the test team's boundary search: part of the draft capsule, not a rerun of a version
+        return None, f"경계 탐색의 한 점 ({job['version']}) · 케이스 단계는 그대로예요"
     try:
         case = workflow.get_capsule(services, job["capsule_key"], tenant) or {}
         flow = case.get("flow") or {}
@@ -383,6 +408,24 @@ def _into_case(services, tenant: str, job: dict, run: dict, clip: dict) -> tuple
         return found, f"케이스 {job['version']} 재실행 결과로 반영했어요"
     except Exception as exc:  # the job still completes with its video
         return None, f"케이스에 반영하지 못했어요: {exc}"
+
+
+def _overrides(services, tenant: str, job_id: str) -> dict:
+    session = _session(services, tenant)
+    try:
+        row = session.get(CarlaJobRecord, job_id)
+        return dict((row.data or {}).get("overrides") or {}) if row is not None else {}
+    finally:
+        session.close()
+
+
+def _video_brief(video: dict | None) -> dict | None:
+    if not video:
+        return None
+    if video.get("error"):
+        return {"error": video["error"]}
+    return {k: video.get(k) for k in ("id", "url", "simulator", "simulator_label", "duration_s", "bytes", "object_key", "t0", "verdict", "contact_s", "min_gap_m",
+                                      "brake_request_s", "source", "source_label", "how", "level", "settings_label")}
 
 
 # ---------------------------------------------------------------- what the test team reads
@@ -456,7 +499,7 @@ def view(row: CarlaJobRecord) -> dict:
             "analysis": d.get("analysis") or [], "video": d.get("video"), "log": d.get("log") or [], "case_key": d.get("case_key"),
             "case_note": d.get("case_note"), "wall_s": d.get("wall_s"), "server_version": d.get("server_version"), "town": d.get("town"),
             "overrides": d.get("overrides") or {}, "adapter": d.get("adapter"), "xsim_key": d.get("xsim_key"), "title": d.get("title"), "details": d.get("details"),
-            "local_package": d.get("local_package")}
+            "local_package": d.get("local_package"), "local_video": d.get("local_video")}
 
 
 def status(services, tenant: str, *, capsule_key: str | None = None, limit: int = 12) -> dict:
@@ -497,7 +540,7 @@ def get_job(services, tenant: str, job_id: str) -> dict | None:
         session.close()
 
 
-def open_case(services, tenant: str, job_id: str) -> dict:
+def open_case(services, tenant: str, job_id: str, *, by: str = "테스트팀") -> dict:
     """A handover run that failed in CARLA becomes a case, like a SIL run pulled from SIMPHERA (then AI analysis)."""
     from handoff.convert import capsule_from_sil_run
     from handoff.workflow import submit
@@ -510,6 +553,9 @@ def open_case(services, tenant: str, job_id: str) -> dict:
     if not job["baseline"]:
         raise JobError("케이스는 저장소 기준 코드(v1)로 돌린 실행만 열 수 있어요. 바뀐 코드는 케이스 안에서 새 버전으로 보내 주세요")
     if job["case_key"]:
+        from handoff.workflow import start_draft
+
+        start_draft(services, job["case_key"], tenant, by=by)
         return {"capsule_key": job["case_key"], "status": "exists"}
     from handoff.xsim.scenarios import is_xsim
 
@@ -536,11 +582,38 @@ def open_case(services, tenant: str, job_id: str) -> dict:
             xsim.capsule(services, tenant, job)
             services.objects.put_bytes(f"{tenant}/cases/{accepted['capsule_key']}/scene_package.json", json.dumps({"job_id": job_id}).encode(), "application/json")
         row.data = data
-        _log(row, f"케이스로 열었어요: {accepted['capsule_key']} (AI 분석 시작)")
+        _log(row, f"케이스로 열었어요: {accepted['capsule_key']} (AI 분석 시작 · 테스트팀이 캡슐을 확인하고 전송하면 개발팀에 가요)")
         session.commit()
     finally:
         session.close()
+    # also when the same failure already had a case (same scene, value, seed, code -> same key): it must not skip the draft
+    from handoff.workflow import start_draft
+
+    start_draft(services, accepted["capsule_key"], tenant, by=by)
     return accepted
+
+
+def ensure_local_video(services, tenant: str, job_id: str) -> dict:
+    from handoff.xsim import service as xsim
+
+    job = get_job(services, tenant, job_id)
+    if job is None:
+        raise JobError("없는 작업이에요")
+    if not xsim.S.is_xsim(job["scenario"]):
+        raise JobError("zip으로 인계한 시나리오의 작업만 로컬 궤적 영상을 그려요")
+    if job["state"] != "done":
+        raise JobError("끝난 작업만 로컬 영상을 그려요")
+    if (job.get("local_video") or {}).get("url"):
+        return job["local_video"]
+    brief = _video_brief(xsim.local_video(services, tenant, job))
+    session = _session(services, tenant)
+    try:
+        row = session.get(CarlaJobRecord, job_id)
+        row.data = {**(row.data or {}), "local_video": brief}
+        session.commit()
+    finally:
+        session.close()
+    return brief
 
 
 # ---------------------------------------------------------------- HTTP
@@ -640,8 +713,13 @@ def router(services, runs: Callable[[], dict[str, Path]]):
         return job
 
     @api.post("/v1/carla/jobs/{job_id}/case")
-    def carla_case(job_id: str, x_tenant: str | None = Header(default=None)) -> dict:
-        return guard(lambda: open_case(services, tenant_of(x_tenant), job_id))
+    def carla_case(job_id: str, by: str = "테스트팀", x_tenant: str | None = Header(default=None)) -> dict:
+        return guard(lambda: open_case(services, tenant_of(x_tenant), job_id, by=by))
+
+    @api.post("/v1/carla/jobs/{job_id}/local-video")
+    def carla_local_video(job_id: str, x_tenant: str | None = Header(default=None)) -> dict:
+        """The local side's video for a finished job that has none yet (jobs from before it was drawn automatically)."""
+        return guard(lambda: ensure_local_video(services, tenant_of(x_tenant), job_id))
 
     @api.get("/v1/handovers/scenes")
     def handover_scenes() -> dict:

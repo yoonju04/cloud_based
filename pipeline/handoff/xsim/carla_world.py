@@ -100,24 +100,61 @@ class NoSensor:
         return None
 
 
-class SpotTaken(RuntimeError):
-    pass
+class SpawnBlocked(RuntimeError):
+    """The spawn point stayed occupied for 20 ticks (a leftover actor, or a stale physics state in the server)."""
 
 
-def clear_leftovers(world, mine) -> int:
-    """Remove cars and sensors that a run which was cut off (timeout, crash, closed window) left in CARLA.
-    Nothing else removes them: CARLA keeps an actor when its client dies, and the spot stays blocked for every later run."""
-    ours, gone = {a.id for a in mine}, 0
-    actors = world.get_actors()
-    for kind in ("sensor.*", "vehicle.*"):
-        for actor in actors.filter(kind):
-            if actor.id not in ours:
+LEFTOVER_PREFIXES = ("vehicle.", "sensor.", "walker.", "controller.ai.walker")
+
+
+def sweep(world, client=None) -> dict:
+    """Destroy every vehicle, sensor and walker in the world and leave it in asynchronous mode.
+
+    The runner owns this CARLA server (one job at a time), so anything of these kinds that is still there
+    is a leftover of an earlier run (a crash, a kill on timeout, a restart mid-job). Map props and traffic
+    signs are not actors of these kinds and stay. Returns what was removed, for the job log.
+    """
+    import carla  # type: ignore
+
+    found = [a for a in world.get_actors() if a.type_id.startswith(LEFTOVER_PREFIXES)]
+    counts = {"vehicle": 0, "sensor": 0, "walker": 0}
+    for a in found:
+        if a.type_id.startswith("sensor."):
+            try:
+                a.stop()
+            except Exception:
+                pass
+    if found:
+        batched = False
+        if client is not None:
+            try:
+                client.apply_batch_sync([carla.command.DestroyActor(a.id) for a in found], False)
+                batched = True
+            except Exception:
+                batched = False
+        if not batched:
+            for a in found:
                 try:
-                    gone += bool(actor.destroy())
-                except RuntimeError:
+                    a.destroy()
+                except Exception:
                     pass
-    world.tick()
-    return gone
+    for a in found:
+        kind = a.type_id.split(".")[0]
+        counts["walker" if kind in ("walker", "controller") else kind] = counts.get(kind, 0) + 1
+    settings = world.get_settings()
+    if settings.synchronous_mode:
+        try:
+            world.tick()
+        except Exception:
+            pass
+    settings.synchronous_mode, settings.fixed_delta_seconds = False, None
+    world.apply_settings(settings)
+    try:
+        world.wait_for_tick(5.0)
+    except Exception:
+        pass
+    left = [a.type_id for a in world.get_actors() if a.type_id.startswith(LEFTOVER_PREFIXES)]
+    return {**counts, "removed": len(found), "left": len(left)}
 
 
 class CarlaXWorld:
@@ -133,29 +170,28 @@ class CarlaXWorld:
         town = os.environ.get("CARLA_TOWN", "Town04_Opt").strip()
         if town and town not in self.world.get_map().name:
             self.world = self.client.load_world(town)
-        settings = self.world.get_settings()
-        self._before = (settings.synchronous_mode, settings.fixed_delta_seconds)
-        self.camera = None
+        self.notes: dict = {}
+        self._before = (False, None)  # what the world goes back to after every run, success or failure
         try:
-            self._step_by_step()
-            try:
-                self._build()
-            except SpotTaken:  # still blocked after the leftover cars were removed: start from a fresh map, once
-                print("the spot is still taken: reloading the map", flush=True)
-                self._actors = []  # the reload removes them
-                settings.synchronous_mode, settings.fixed_delta_seconds = False, None
-                self.world.apply_settings(settings)
-                self.world = self.client.reload_world()
-                self._step_by_step()
-                self._build()
-        except Exception:
+            self._start()
+        except SpawnBlocked as first:
+            # Platform setup, not a test result: empty the world, reload the map, and build the same scene once more.
             self.close()
-            raise
+            swept = sweep(self.world, self.client)
+            self.world = self.client.reload_world()
+            self.notes = {"world_reset": f"{first} -> 남은 차 {swept['vehicle']}대·센서 {swept['sensor']}개 정리, 맵 다시 불러옴"}
+            self.collided, self.tick_i, self._actors, self.frames, self._closed = False, 0, [], [], False
+            self._start()
 
-    def _step_by_step(self) -> None:
+    def _start(self) -> None:
         settings = self.world.get_settings()
         settings.synchronous_mode, settings.fixed_delta_seconds = True, DT_S
         self.world.apply_settings(settings)
+        try:
+            self._build()
+        except BaseException:
+            self.close()
+            raise
 
     # ---- geometry
     def _route(self):
@@ -270,15 +306,13 @@ class CarlaXWorld:
     def _spawn(self, bp, s: float, lateral: float):
         actor = None
         pose = self.pose(s, lateral, 0.5)
-        for attempt in range(20):
+        for _ in range(20):
             actor = self.world.try_spawn_actor(bp, pose)
             if actor is not None:
                 break
-            if attempt == 5:  # a car this client just destroyed is gone by now, so it is somebody else's
-                print(f"the spot is taken: removed {clear_leftovers(self.world, self._actors)} leftover actors", flush=True)
             self.world.tick()
         if actor is None:
-            raise SpotTaken("차를 놓을 자리가 막혀 있어요. CARLA 맵을 다시 불러온 뒤 다시 실행하세요.")
+            raise SpawnBlocked("차를 놓을 자리가 20틱 동안 막혀 있었어요 (남은 차나 서버 물리 상태)")
         self._actors.append(actor)
         return actor
 
@@ -353,7 +387,7 @@ class CarlaXWorld:
         best = min(tests, key=lambda k: abs(k[2] - goal))
         self._set_tyres(best[0])
         _FRICTION[goal] = best[0]
-        self.notes = {"grip_goal_mps2": round(goal, 2), "grip_tests_friction_fast_slow": tests, "tire_friction": best[0]}
+        self.notes = {**getattr(self, "notes", {}), "grip_goal_mps2": round(goal, 2), "grip_tests_friction_fast_slow": tests, "tire_friction": best[0]}
 
     def _vehicle(self) -> Vehicle:
         """What CARLA says about the ego: mass, inertia, axle positions, steering limit (the starting point of the local fit)."""
@@ -469,33 +503,52 @@ class CarlaXWorld:
         self._grab(self.tick_i * DT_S)
 
     def close(self) -> None:
+        """Always leaves CARLA empty and asynchronous, whatever happened before (also after a failed build). Safe to call twice."""
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
+        camera = getattr(self, "camera", None)
         try:
-            if self.camera is not None and self._actors:
+            if camera is not None and self._actors:
                 for k in range(TAIL_TICKS):
                     self.world.tick()
                     self._grab((self.tick_i + k + 1) * DT_S)
         except Exception:
             pass
         try:
-            if self.camera is not None:
-                self.camera.stop()
+            if camera is not None:
+                camera.stop()
             self.finish_frames()
         except Exception:
             pass
-        had = bool(self._actors)
-        for a in reversed(self._actors):
+        actors, self._actors = list(self._actors), []
+        try:
+            for a in reversed(actors):
+                try:
+                    if hasattr(a, "stop"):
+                        a.stop()
+                except Exception:
+                    pass
+            if actors:
+                try:
+                    self.client.apply_batch_sync([self.carla.command.DestroyActor(a.id) for a in actors], False)
+                except Exception:
+                    for a in actors:
+                        try:
+                            a.destroy()
+                        except Exception:
+                            pass
+                try:
+                    self.world.tick()
+                except Exception:
+                    pass
+        finally:
             try:
-                if hasattr(a, "stop"):
-                    a.stop()
-                a.destroy()
-            except RuntimeError:
+                settings = self.world.get_settings()
+                settings.synchronous_mode, settings.fixed_delta_seconds = self._before
+                self.world.apply_settings(settings)
+            except Exception:
                 pass
-        self._actors = []
-        if had:
-            self.world.tick()
-        settings = self.world.get_settings()
-        settings.synchronous_mode, settings.fixed_delta_seconds = self._before
-        self.world.apply_settings(settings)
 
 
 # ---------------------------------------------------------------- load (per repetition)

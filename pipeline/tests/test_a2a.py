@@ -21,6 +21,7 @@ def case(tmp_path, monkeypatch):
     services = build_services(Settings(database_url=f"sqlite:///{tmp_path}/handoff.db"))
     client = TestClient(api.create_app(services))
     key = client.post("/v1/integrations/simphera/runs/cut_in_carla_sil").json()["capsule_key"]
+    client.post(f"/v1/capsules/{key}/dispatch/send", json={"by": "정윤주"})  # 캡슐 동봉 → 전송 (the dev team gets it now)
     process_one(services)
     return client, key
 

@@ -145,3 +145,35 @@ def package(services, tenant: str, job: dict, *, source: str | None = None, vers
     source = source or (job.get("overrides") or {}).get(path_of(job["scenario"])) or S.demo_source(job["scenario"], "v1")
     name = f"{job['scenario']}_{version or 'v1'}_local_package.zip"
     return name, build_zip(job["scenario"], job["value"], source, capsule=cap, label=f"{version or 'v1'} 코드 · CARLA 실패 실행 {job['id']}에서 뽑은 조건", root=f"{job['scenario']}_{version or 'v1'}_local_package")
+
+
+def local_video(services, tenant: str, job: dict, *, run: dict | None = None) -> dict | None:
+    """The local side's video for a job: the same code in the local Python world, drawn from its trajectory (handoff.xsim.topview).
+
+    Stored like every other recording (handoff.videos: object store / S3 + videos table), level "local", kind "python",
+    found again by scenario, value, seed and the job's code_sha. Returns the stored entry (an existing one when already drawn).
+    """
+    import tempfile
+    from pathlib import Path
+
+    from handoff import videos
+    from handoff.xsim.common import DT_S
+    from handoff.xsim.topview import render
+
+    found = videos.lookup(services, tenant, job["scenario"], job.get("value"), int(job.get("seed") or 0), "local", "python", job["code_sha"])
+    if found:
+        return found
+    run = run or local_run(job)
+    sc = S.build(job["scenario"], job.get("value"))
+    ticks = run.get("ticks") or []
+    meta = {"scenario": job["scenario"], "value": job.get("value"), "seed": int(job.get("seed") or 0), "level": "local", "simulator": run["simulator"],
+            "code_sha": job["code_sha"], "fps": round(1 / DT_S), "t0": 0.0, "frames": [{"t": t["t"]} for t in ticks], "duration_s": round(len(ticks) * DT_S, 3),
+            "verdict": run.get("verdict"), "contact_s": run.get("contact_s"), "contact_speed_mps": run.get("contact_speed_mps"), "min_gap_m": run.get("min_gap_m"),
+            "brake_request_s": run.get("brake_request_s"), "conditions": "local ideal conditions - drawn from the run trajectory",
+            "code_label": job.get("filename") or None, "how": None}
+    meta = {k: v for k, v in meta.items() if v is not None or k in ("contact_s", "min_gap_m", "brake_request_s", "contact_speed_mps", "value")}
+    with tempfile.TemporaryDirectory(prefix="local-video-") as tmp:
+        out = render(run, sc.road(), Path(tmp) / "local.mp4", meta=meta)
+        mp4 = out.read_bytes()
+    slim = {k: v for k, v in run.items() if k != "ticks"}
+    return videos.save(services, tenant, mp4=mp4, meta=meta, run={**slim, "ticks": ticks}, source="local_renderer")

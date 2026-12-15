@@ -79,6 +79,7 @@ def test_handover_runs_in_carla_and_the_test_team_sees_video_verdict_and_log(cli
     assert [e["text"] for e in done["log"]][0].startswith("CARLA 작업 등록")
 
     case = client.post(f"/v1/carla/jobs/{job['id']}/case").json()
+    client.post(f"/v1/capsules/{case['capsule_key']}/dispatch/send", json={"by": "정윤주"})  # 캡슐 동봉 → 전송 (the dev team gets it now)
     process_one(client.services)
     view = client.get(f"/v1/capsules/{case['capsule_key']}").json()
     assert view["flow"]["analyses"] and view["sources"]["sil"] == f"handover_{job['id']}.json"
@@ -124,6 +125,7 @@ def test_wrong_upload_at_handover_gets_a_korean_reason(client):
 
 def test_a_new_case_version_goes_to_carla_and_its_result_is_the_stage5_rerun(client):
     key = client.post("/v1/integrations/simphera/runs/cut_in_carla_sil").json()["capsule_key"]
+    client.post(f"/v1/capsules/{key}/dispatch/send", json={"by": "정윤주"})  # 캡슐 동봉 → 전송 (the dev team gets it now)
     process_one(client.services)
     files = client.get(f"/v1/capsules/{key}/code").json()["files"]
     v2 = codeflow.with_constant(files[codeflow.STACK], "IN_PATH_M", "2.6")

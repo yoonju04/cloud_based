@@ -23,6 +23,7 @@ export type CapsuleSummary = {
   sources?: Record<string, string>;
   kpi?: { local: Kpi; sil: Kpi };
   headline?: string | null;
+  dispatch?: { state: "draft" | "sent"; severity: string | null; sent_by: string | null; sent_at: string | null } | null;
 };
 
 /** Where a case is in the dev <-> test loop, and whose turn it is (pipeline/handoff/codeflow.py). */
@@ -52,14 +53,14 @@ export type CodeVersion = { version: string; commit: string; label: string; patc
 
 /** A recorded simulator video (pipeline/handoff/videos.py). It ran exactly the code with this code_sha. */
 export type VideoEntry = {
-  id: string; file: string; scenario: string; value: number | null; seed: number; level: "local" | "sil"; simulator_kind: "carla" | "esmini";
+  id: string; file: string; scenario: string; value: number | null; seed: number; level: "local" | "sil"; simulator_kind: "carla" | "esmini" | "python";
   simulator: string; simulator_label: string; stack_settings: Record<string, string>; settings_label: string; code_sha: string;
   verdict: Verdict; contact_s: number | null; contact_speed_mps: number | null; min_gap_m: number | null; brake_request_s: number | null;
   t0: number; fps: number; duration_s: number; how: string; recorded_at: string;
-  url: string; bytes: number; source: "carla_runner" | "esmini_renderer"; source_label: string; seeded: boolean;
+  url: string; bytes: number; source: "carla_runner" | "esmini_renderer" | "local_renderer"; source_label: string; seeded: boolean;
   capsule_key: string | null; version: string | null; object_key: string;
 };
-export type VersionVideos = { code_sha: string; sil_carla: VideoEntry | null; sil_esmini: VideoEntry | null; local_esmini: VideoEntry | null };
+export type VersionVideos = { code_sha: string; sil_carla: VideoEntry | null; sil_esmini: VideoEntry | null; local_esmini: VideoEntry | null; local_python?: VideoEntry | null };
 export type CaseVideos = {
   versions: Record<string, VersionVideos>; note: string;
   renderer: { available: boolean; reason: string; rendering: string[]; error: string | null };
@@ -149,12 +150,34 @@ export type CapsuleView = {
   flow: Flow | null;
   stage: Stage;
   sources: Record<string, string>;
+  dispatch?: Dispatch | null;
+  llm?: { provider: string; real: boolean };
+};
+
+/** The capsule as the test team bundles it (pipeline/handoff/workflow.py: start_draft / update_dispatch / send_dispatch / run_capsule). */
+export type CapsuleRun = {
+  id: string; target: "carla" | "local"; version: string; by: string; at: string; state?: string; job_id?: string;
+  simulator?: string; verdict?: Verdict; contact_s?: number | null; min_gap_m?: number | null; fail_reason?: string | null; error?: string;
+  video?: { id: string; url: string; simulator_label: string; duration_s: number; source_label: string; how: string }; video_error?: string;
+};
+export type Dispatch = {
+  state: "draft" | "sent"; notes: string; severity: "high" | "medium" | "low"; exclude_files: string[];
+  evidence: Record<"cloud_video" | "local_video" | "telemetry" | "run_log" | "local_package", boolean>;
+  run: { target: "carla" | "local" | "both"; repeats: number | null };
+  created_by: string; created_at: string; sent_by?: string | null; sent_at?: string | null;
+  history: { at: string; by: string; what: string }[]; runs: CapsuleRun[];
+};
+export const SEVERITY: Record<string, { label: string; tone: Tone }> = {
+  high: { label: "높음", tone: "danger" }, medium: { label: "보통", tone: "warning" }, low: { label: "낮음", tone: "neutral" },
+};
+export const EVIDENCE_LABEL: Record<keyof Dispatch["evidence"], string> = {
+  cloud_video: "클라우드 SIL(CARLA) 영상", local_video: "로컬 실행 영상", telemetry: "주행 기록(텔레메트리)", run_log: "실행 로그", local_package: "로컬 재현 패키지",
 };
 
 export type HandoffEvent = {
   id: number;
   capsule_key: string;
-  step: "PersistHypotheses" | "Approval" | "SilSimulatorResult" | "AnalysisReady" | "VersionSent" | "RerunDone";
+  step: "PersistHypotheses" | "Approval" | "SilSimulatorResult" | "AnalysisReady" | "VersionSent" | "RerunDone" | "CapsuleSent";
   reason: string;
   scenario: string;
   parameter_value: number;

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Shell } from "../../components/Shell";
 import { HandoverCard } from "../../components/Handover";
-import { call, caseName, formatTime, kpiText, turnLabel, type CapsuleSummary } from "../../lib/handoff";
+import { SEVERITY, call, caseName, formatTime, kpiText, turnLabel, type CapsuleSummary } from "../../lib/handoff";
 
 export default function InboxPage() {
   return (
@@ -26,7 +26,8 @@ function Inbox({ by }: { by: string }) {
     return () => window.clearInterval(timer);
   }, []);
 
-  const all = [...(capsules ?? [])].filter((c) => c.status === "diagnosed")
+  // Only capsules the test team has sent (전송). Anything else (a draft, or no dispatch at all) is still with the test team.
+  const all = [...(capsules ?? [])].filter((c) => c.dispatch?.state === "sent")
     .sort((a, b) => Number(b.stage?.turn === "dev") - Number(a.stage?.turn === "dev"));
   const count = (f: (c: CapsuleSummary) => boolean) => all.filter(f).length;
 
@@ -46,10 +47,10 @@ function Inbox({ by }: { by: string }) {
       <div className="s-card flush">
         <table className="s-table">
           <thead>
-            <tr><th>시나리오</th><th>단계</th><th>차례</th><th>버전</th><th>AI가 짚은 고칠 곳</th><th>받은 시각</th></tr>
+            <tr><th>시나리오</th><th>단계</th><th>차례</th><th>버전</th><th>AI가 짚은 고칠 곳</th><th>심각도</th><th>받은 시각</th></tr>
           </thead>
           <tbody>
-            {capsules && all.length === 0 && <tr><td colSpan={6} className="s-empty">테스트팀이 실패를 보내면 여기에 쌓여요</td></tr>}
+            {capsules && all.length === 0 && <tr><td colSpan={7} className="s-empty">테스트팀이 캡슐을 전송하면 여기에 쌓여요</td></tr>}
             {all.map((c) => {
               const turn = turnLabel(c.stage?.turn, "dev");
               return (
@@ -58,8 +59,9 @@ function Inbox({ by }: { by: string }) {
                   <td><span className={"s-pill " + (c.stage?.tone ?? "neutral")}>{c.stage ? (c.stage.index + 1) + ". " + c.stage.label : c.status}</span></td>
                   <td>{turn ? <span className={"s-pill " + (turn === "내 차례" ? "accent" : "neutral")}>{turn}</span> : <span className="faint">-</span>}</td>
                   <td className="mono">{c.version ?? "-"}</td>
-                  <td className="muted" style={{ maxWidth: 340 }}>{c.headline ?? "-"}</td>
-                  <td className="faint">{formatTime(c.created_at)}</td>
+                  <td className="muted" style={{ maxWidth: 340 }}>{c.status === "diagnosed" ? c.headline ?? "-" : "AI 분석 중…"}</td>
+                  <td>{c.dispatch?.severity ? <span className={"s-pill " + SEVERITY[c.dispatch.severity].tone}>{SEVERITY[c.dispatch.severity].label}</span> : <span className="faint">-</span>}</td>
+                  <td className="faint">{formatTime(c.dispatch?.sent_at ?? c.created_at)}</td>
                 </tr>
               );
             })}

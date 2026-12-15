@@ -9,12 +9,12 @@ import { SCENARIO_TITLE, call, caseName, formatTime, kpiText, shortSim, turnLabe
 export default function RunsPage() {
   return (
     <Shell role="test" crumbs={<>Projects / NewEra-ADS / <b>테스트팀 작업함</b></>}>
-      {() => <Runs />}
+      {(account) => <Runs by={account.name} />}
     </Shell>
   );
 }
 
-function Runs() {
+function Runs({ by }: { by: string }) {
   const router = useRouter();
   const [capsules, setCapsules] = useState<CapsuleSummary[] | null>(null);
   const [runs, setRuns] = useState<SimpheraRun[]>([]);
@@ -36,7 +36,7 @@ function Runs() {
     setBusy(run.run_id);
     setError(null);
     try {
-      const r = await call<{ capsule_key: string }>("/v1/integrations/simphera/runs/" + run.run_id, { method: "POST" });
+      const r = await call<{ capsule_key: string }>("/v1/integrations/simphera/runs/" + run.run_id + "?by=" + encodeURIComponent(by), { method: "POST" });
       router.push("/cases/" + r.capsule_key);
     } catch (e) {
       setError(e instanceof Error ? e.message : "케이스를 만들지 못했어요");
@@ -69,7 +69,7 @@ function Runs() {
         <div className="head">
           <div>
             <h2>클라우드 SIL에서 실패한 실행 — 아직 개발팀에 보내지 않음</h2>
-            <div className="faint">SIMPHERA(클라우드 SIL)에서 끝난 실행 중 충돌한 것이에요. 케이스를 만들면 AI가 원인을 분석해서 개발팀에 보내요.</div>
+            <div className="faint">SIMPHERA(클라우드 SIL)에서 끝난 실행 중 충돌한 것이에요. 케이스를 만들면 캡슐 동봉 화면에서 내용을 확인·수정한 뒤 "개발팀에 전송"을 눌러 보내요. AI 분석은 개발팀이 받아요.</div>
           </div>
         </div>
         {error && <p className="s-error" style={{ padding: "0 18px" }}>{error}</p>}
@@ -88,7 +88,7 @@ function Runs() {
                 <td className="faint">{shortSim(run.simulator)}</td>
                 <td style={{ textAlign: "right" }}>
                   <button className="s-btn primary small" data-testid={"pull-" + run.run_id} disabled={busy !== null} onClick={() => send(run)}>
-                    {busy === run.run_id ? "만드는 중…" : "케이스 만들고 개발팀에 보내기"}
+                    {busy === run.run_id ? "만드는 중…" : "케이스 만들기 (캡슐 동봉)"}
                   </button>
                 </td>
               </tr>
@@ -101,12 +101,12 @@ function Runs() {
         <div className="head">
           <div>
             <h2>진행 중인 케이스</h2>
-            <div className="faint">이미 개발팀에 보낸 실패예요. 지금 어느 단계이고 누구 차례인지 보여요.</div>
+            <div className="faint">캡슐 동봉 중인 케이스와 개발팀에 보낸 케이스예요. 지금 어느 단계이고 누구 차례인지 보여요.</div>
           </div>
           <span className="faint">3초마다 새로고침</span>
         </div>
         <table className="s-table">
-          <thead><tr><th>시나리오</th><th>단계</th><th>차례</th><th>버전</th><th>AI 분석 한 줄</th><th>만든 시각</th></tr></thead>
+          <thead><tr><th>시나리오</th><th>단계</th><th>차례</th><th>버전</th><th>다음 할 일 · AI 분석 한 줄</th><th>만든 시각</th></tr></thead>
           <tbody>
             {capsules?.length === 0 && <tr><td colSpan={6} className="s-empty">아직 케이스가 없어요.</td></tr>}
             {cases.map((c) => {
@@ -117,7 +117,7 @@ function Runs() {
                   <td><span className={"s-pill " + (c.stage?.tone ?? "neutral")}>{c.stage ? (c.stage.index + 1) + ". " + c.stage.label : c.status}</span></td>
                   <td>{turn ? <span className={"s-pill " + (turn === "내 차례" ? "accent" : "neutral")}>{turn}</span> : <span className="faint">-</span>}</td>
                   <td className="mono">{c.version ?? "-"}{c.round && c.round > 1 ? <div className="faint">{c.round}번째 수정</div> : null}</td>
-                  <td className="muted" style={{ maxWidth: 320 }}>{c.headline ?? "-"}</td>
+                  <td className="muted" style={{ maxWidth: 320 }}>{c.dispatch?.state === "draft" ? "캡슐을 확인하고 개발팀에 전송해 주세요" : c.headline ?? "-"}</td>
                   <td className="faint">{formatTime(c.created_at)}</td>
                 </tr>
               );

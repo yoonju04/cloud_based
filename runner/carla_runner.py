@@ -156,6 +156,30 @@ def ensure_carla(job_id: str | None) -> str:
     raise ConnectionError(f"CARLA가 {CARLA_START_TIMEOUT:.0f}초 안에 포트 {CARLA_PORT}를 열지 않았어요")
 
 
+def clean_carla(when: str) -> str:
+    """Empty CARLA (handoff.xsim.carla_sweep): no car, sensor or walker of an earlier run is left for the next one.
+
+    Called before every job, after every job (success, failure, timeout) and when the runner starts. Returns a Korean line for the log.
+    """
+    if not port_open():
+        return f"CARLA 비우기({when}): CARLA가 꺼져 있어서 건너뜀"
+    env = dict(os.environ, CARLA_HOST=CARLA_HOST, CARLA_PORT=str(CARLA_PORT), PYTHONIOENCODING="utf-8", PYTHONPATH=str(REPO / "pipeline"))
+    try:
+        done = subprocess.run([PYTHON, "-m", "handoff.xsim.carla_sweep"], cwd=str(REPO / "pipeline"), env=env, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=120)
+        # CARLA's client library prints its own INFO lines after ours, so take the last JSON line
+        lines = [x.strip() for x in (done.stdout or "").splitlines() if x.strip().startswith("{")]
+        got = json.loads(lines[-1]) if lines else None
+    except Exception as exc:  # cleaning must never stop the runner
+        return f"CARLA 비우기({when}) 실패: {type(exc).__name__}: {str(exc)[:200]}"
+    if got is None:
+        tail = ((done.stderr or "") + (done.stdout or "")).strip().splitlines()[-1:] or ["?"]
+        return f"CARLA 비우기({when}) 실패: {tail[0][:200]}"
+    if got.get("removed"):
+        return f"CARLA 비우기({when}): 남은 차 {got.get('vehicle', 0)}대 · 센서 {got.get('sensor', 0)}개 · 보행자 {got.get('walker', 0)}명 정리"
+    return f"CARLA 비우기({when}): 남은 차·센서 없음"
+
+
 # ---------------------------------------------------------------- one job
 
 def run_once(job_id: str, bundle_path: Path, out: Path, work: Path, expected: int, attempt: int) -> tuple[int, str]:
@@ -207,6 +231,7 @@ def run_job(claimed: dict) -> None:
                     time.sleep(5)
                     continue
                 raise
+            progress(job_id, 0.09, clean_carla("실행 전"))
             progress(job_id, 0.1, f"실제 CARLA에서 실행 시작 ({job['scenario']} 값 {bundle['parameter_value']} · seed {bundle['seed']} · SIL 조건 · {CARLA_TOWN})")
             code, tail = run_once(job_id, bundle_path, out, folder / "work", expected, attempt)
             if code == 0 and out.is_file():
@@ -238,6 +263,7 @@ def run_job(claimed: dict) -> None:
     finally:
         current_job = None
         shutil.rmtree(folder / "work", ignore_errors=True)
+        log(f"[{job_id}] " + clean_carla("실행 후"))  # success or failure: the next job starts from an empty world
 
 
 def main() -> int:
@@ -248,6 +274,7 @@ def main() -> int:
     log(f"CARLA runner {RUNNER_ID} -> {API} · CARLA {CARLA_HOST}:{CARLA_PORT} {CARLA_TOWN} · python {PYTHON}")
     try:
         log(ensure_carla(None))
+        log(clean_carla("실행기 시작"))
     except ConnectionError as exc:
         log(f"CARLA not ready yet: {exc}")
     stop = threading.Event()

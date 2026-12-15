@@ -32,6 +32,11 @@ export function runChoices(flow: Flow, version: string) {
   };
 }
 
+/** Starts the runner on this PC through the link runner/setup_esmini_runner.ps1 registers. Without it the browser does nothing. */
+function wake() {
+  window.location.href = "handoff-esmini://start";
+}
+
 /** `children` is the way to run the same thing without the runner (components/LocalPackage.tsx). */
 export function EsminiRunner({ capsuleKey, flow, version, by, children }: { capsuleKey: string; flow: Flow; version: string; by: string; children?: ReactNode }) {
   const [status, setStatus] = useState<EsminiStatus | null>(null);
@@ -53,6 +58,7 @@ export function EsminiRunner({ capsuleKey, flow, version, by, children }: { caps
   async function start(variant: string) {
     setBusy(true);
     setError(null);
+    if (status && !status.online) wake();  // before the request, while the browser still counts it as the click
     try {
       await call("/v1/capsules/" + capsuleKey + "/esmini-jobs", { method: "POST", body: JSON.stringify({ by, version, variant }) });
       load();
@@ -75,7 +81,7 @@ export function EsminiRunner({ capsuleKey, flow, version, by, children }: { caps
         <button className={asIs.className} data-testid="esmini-as-is" disabled={busy || active} onClick={() => start("as_is")}>▶ {asIs.label}</button>
         {suggestion && <button className={suggestion.className} data-testid="esmini-suggestion" disabled={busy || active} onClick={() => start("suggestion")}>▶ {suggestion.label}</button>}
       </div>
-      {status && !status.online && <p className="faint" style={{ margin: "6px 0 0" }}>{r ? "실행기가 꺼져 있어요. 켜지면 대기 중인 작업부터 돌려요." : "내 PC에서 runner\\setup_esmini_runner.ps1 을 한 번 실행하면 연결되고, 다음부터 자동으로 켜져요."}</p>}
+      {status && !status.online && <p className="faint" style={{ margin: "6px 0 0" }}>{r ? <>실행기가 꺼져 있어요. 브라우저가 물어보면 열기를 눌러 주세요. <button className="s-btn ghost small" data-testid="esmini-wake" onClick={wake}>실행기 켜기</button></> : "내 PC에서 runner\\setup_esmini_runner.ps1 을 한 번 실행하면 연결되고, 다음부터 자동으로 켜져요."}</p>}
       {error && <p className="s-error" style={{ margin: "6px 0 0" }}>{error}</p>}
       {(status?.jobs ?? []).slice(0, 3).map((j, i) => <Job key={j.id} job={j} open={i === 0} />)}
       {children}

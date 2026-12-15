@@ -47,7 +47,7 @@ CARLA 실행기와 같은 토큰(HANDOFF_RUNNER_TOKEN)을 쓰지만 큐는 따�
 
 1. 처음 한 번: `powershell -ExecutionPolicy Bypass -File runner\setup_esmini_runner.ps1`
    케이스 페이지 주소와 토큰(서버의 HANDOFF_RUNNER_TOKEN)을 물어보고, 서버에 붙는지 확인한 뒤 runner\esmini.env.local(git에 안 올라가요)에
-   저장해요. 바로 켜지고, 다음부터는 Windows에 로그인할 때 자동으로 켜져요. 해제는 같은 명령에 `-Remove`.
+   저장해요. 바로 켜지고, 다음부터는 Windows에 로그인할 때 자동으로 켜져요. 꺼져 있으면 케이스 화면의 실행 버튼이 켜요(`handoff-esmini://` 링크, 브라우저가 열지 물어봐요). 해제는 같은 명령에 `-Remove`.
    이 실행기는 서버가 보낸 코드를 이 PC에서 돌려요. 믿는 서버에만 붙이고, 그 서버는 접속 IP를 제한해 두세요.
 2. 직접 켜기 / 끄기: `powershell -File runner\start_esmini_runner.ps1` / `powershell -File runner\stop_esmini_runner.ps1`
    (pipeline\.venv의 python을 써요). 로그: runner\logs\esmini_runner.log. 케이스 화면에 "연결됨"이 뜨면 준비 끝.

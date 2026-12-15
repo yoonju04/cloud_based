@@ -5,10 +5,14 @@ param([switch]$Remove, [string]$Api, [switch]$NoStartup)
 $ErrorActionPreference = "Stop"
 $Here = $PSScriptRoot
 $EnvFile = Join-Path $Here "esmini.env.local"
+# handoff-esmini://start is what the page opens when the runner is off. It passes nothing on: whatever a page
+# puts in the link, Windows only runs the start script, with the server saved here.
+$Protocol = "HKCU:\Software\Classes\handoff-esmini"
 $Shortcut = Join-Path ([Environment]::GetFolderPath("Startup")) "handoff-esmini-runner.lnk"
 
 if ($Remove) {
     if (Test-Path $Shortcut) { Remove-Item $Shortcut }
+    if (Test-Path $Protocol) { Remove-Item $Protocol -Recurse }
     & (Join-Path $Here "stop_esmini_runner.ps1")
     "자동 시작을 해제했어요. 설정 파일은 남아 있어요: $EnvFile"
     return
@@ -59,6 +63,10 @@ $name = if ($Old.RUNNER_NAME) { $Old.RUNNER_NAME } else { "개발자 PC" }
 [IO.File]::WriteAllLines($EnvFile, @("HANDOFF_API=$Api", "HANDOFF_RUNNER_TOKEN=$Token", "ESMINI_LIB_PATH=$Lib", "RUNNER_NAME=$name"), (New-Object Text.UTF8Encoding($false)))
 
 if (-not $NoStartup) {
+    New-Item "$Protocol\shell\open\command" -Force | Out-Null
+    Set-Item $Protocol "URL:esmini runner"
+    New-ItemProperty $Protocol -Name "URL Protocol" -Value "" -Force | Out-Null
+    Set-Item "$Protocol\shell\open\command" "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$(Join-Path $Here 'start_esmini_runner.ps1')`""
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
     $link.TargetPath = "powershell.exe"
     $link.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$(Join-Path $Here 'start_esmini_runner.ps1')`""
@@ -68,4 +76,4 @@ if (-not $NoStartup) {
 }
 & (Join-Path $Here "stop_esmini_runner.ps1") | Out-Null   # an older one would keep the old settings
 & (Join-Path $Here "start_esmini_runner.ps1")
-if ($NoStartup) { "연결됐어요: $Api" } else { "연결됐어요: $Api · 다음부터는 Windows에 로그인하면 자동으로 켜져요" }
+if ($NoStartup) { "연결됐어요: $Api" } else { "연결됐어요: $Api · Windows에 로그인할 때 자동으로 켜지고, 꺼져 있으면 케이스 화면의 버튼이 켜요" }

@@ -72,6 +72,7 @@ class UploadBody(BaseModel):
     by: str = Field(min_length=1, max_length=64)
     filename: str = Field(min_length=1, max_length=200)
     content: str
+    encoding: str = "text"  # a .zip comes as base64
 
 
 class RunnerVideoBody(BaseModel):
@@ -234,7 +235,7 @@ def create_app(services: Services) -> FastAPI:
 
     @app.post("/v1/capsules/{capsule_key}/uploads")
     def upload(capsule_key: str, body: UploadBody, x_tenant: str | None = Header(default=None)) -> dict:
-        """개발팀 수정: a .py or .ipynb, mapped onto the package, run and explained against that code."""
+        """개발팀 수정: a .py or .ipynb, mapped onto the package, run and explained against that code; or a zip that carries its own scenario (next version, CARLA)."""
         return _step(lambda tenant: upload_code(services, capsule_key, tenant, filename=body.filename, content=body.content, by=body.by), x_tenant)
 
     @app.get("/v1/capsules/{capsule_key}/local-package")

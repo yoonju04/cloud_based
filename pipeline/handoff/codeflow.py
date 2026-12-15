@@ -76,7 +76,7 @@ def sources_of(flow: dict, version: str | None = None) -> dict[str, str]:
 
 def overrides_of(flow: dict, version: str | None = None) -> dict[str, str]:
     base = base_sources()
-    return {p: s for p, s in sources_of(flow, version).items() if s != base[p]}
+    return {p: s for p, s in sources_of(flow, version).items() if s != base.get(p)}  # files outside the repository (a zip's own code) always count
 
 
 def unified(path: str, before: str, after: str) -> str:
@@ -372,7 +372,9 @@ def check_carla_upload(flow: dict, capsule: Capsule, run: dict) -> dict:
         problems.append(f"다른 시나리오예요({run.get('scenario')}). {capsule.manifest.scenario.key}로 돌린 파일이 필요해요")
     if not str(run.get("simulator", "")).lower().startswith("carla"):
         problems.append(f"CARLA로 돌린 파일이 아니에요({run.get('simulator')}). 명령에 --backend carla가 있는지 확인하세요")
-    if run.get("realism") != asdict(SIL):
+    from handoff.xsim.scenarios import is_xsim
+
+    if run.get("realism") != asdict(SIL) and not is_xsim(run.get("scenario")):  # a scenario that brought its own package has its own conditions
         problems.append("SIL 조건으로 돌린 파일이 아니에요. 명령의 --level sil을 바꾸지 마세요")
     if tag.get("capsule_key") != capsule.manifest.capsule_key:
         problems.append("이 케이스용으로 만든 파일이 아니에요. 이 화면에서 받은 코드 묶음으로 다시 돌려 주세요")

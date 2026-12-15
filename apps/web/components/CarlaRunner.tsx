@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { SCENARIO_TITLE, call, formatTime } from "../lib/handoff";
-import { ResultDetails, type LocalPackageData, type ResultDetailsData } from "./ResultDetails";
+import { ResultDetails, type ResultDetailsData } from "./ResultDetails";
 
 /** The CARLA job queue (handoff.carla_jobs): runner status, jobs, and each real CARLA result. */
 export type CarlaResult = { verdict: "PASS" | "FAIL"; contact_s: number | null; contact_speed_mps: number | null; min_gap_m: number | null; min_ttc_s: number | null; brake_request_s: number | null; ticks: number };
@@ -14,7 +14,7 @@ export type CarlaJob = {
   changed: { path: string; constants: { name: string; from: string; to: string }[] }[]; predicted: { verdict: string; contact_s: number | null; min_gap_m: number | null } | null;
   baseline: boolean; result: CarlaResult | null; analysis: string[]; video: { id: string; url: string; simulator_label: string; duration_s: number } | null;
   log: { at: string; who: string; text: string }[]; case_key: string | null; case_note: string | null; wall_s: number | null; server_version: string | null; town: string | null;
-  xsim_key?: string | null; title?: string | null; details?: ResultDetailsData | null; local_package?: LocalPackageData | null;
+  xsim_key?: string | null; title?: string | null; details?: ResultDetailsData | null;
 };
 export type CarlaStatus = {
   label: string; token_configured: boolean; online: boolean; queued: number; jobs: CarlaJob[];
@@ -130,7 +130,7 @@ export function JobCard({ job, open, onChange }: { job: CarlaJob; open?: boolean
             </div>
           </div>
         )}
-        {r && job.details && <ResultDetails jobId={job.id} details={job.details} pkg={job.local_package} failed={r.verdict === "FAIL"} onChange={onChange} />}
+        {r && job.details && <ResultDetails details={job.details} />}
         <details className="cr-log">
           <summary>실행 로그 ({job.log.length}줄)</summary>
           <pre className="s-pre">{job.log.map((l) => formatTime(l.at) + "  [" + (l.who === "runner" ? "실행기" : "서버") + "] " + l.text).join("\n")}</pre>

@@ -229,8 +229,10 @@ def claim(services, tenant: str, runner_id: str) -> dict | None:
         session.commit()
         bundle = {"capsule_key": row.capsule_key, "version": row.version, "code_sha": row.code_sha, "scenario": row.scenario,
                   "parameter_value": row.value, "seed": row.seed, "overrides": row.data.get("overrides", {})}
-        if row.data.get("xsim_key"):
-            bundle.update(repeats=row.data.get("repeats"), label=row.data.get("label"))
+        from handoff.xsim import service as xsim
+
+        if xsim.S.is_xsim(row.scenario):
+            bundle.update(repeats=xsim.JOB_REPEATS.get(row.scenario, 1), label=row.data.get("filename") or row.version or "")
         return {"job": view(row), "bundle": bundle, "level": row.level, "expected_frames": expected_frames(row.scenario, row.value)}
     finally:
         session.close()
@@ -340,9 +342,9 @@ def complete(services, tenant: str, job_id: str, runner_id: str, run: dict) -> d
     carla = registry.get("carla")
     result = carla.result.summarize(run)  # = summarize(run), the job panel's numbers unchanged
     xs = None
-    if job.get("xsim_key"):
-        from handoff.xsim import service as xsim
+    from handoff.xsim import service as xsim
 
+    if xsim.S.is_xsim(job["scenario"]):
         lines, xs = analysis(job, run, result), xsim.details(run)
     else:
         lines = analysis(job, run, result)
@@ -418,7 +420,9 @@ def analysis(job: dict, run: dict, r: dict) -> list[str]:
         out.append(f"최소 TTC {r['min_ttc_s']}초 (내 차로 안의 차 기준, 충돌 전까지)")
     sources = codeflow.base_sources()
     sources.update(job.get("overrides") or {})
-    if not job.get("xsim_key"):  # timing lines read the repository stack; a zip brings its own controller
+    from handoff.xsim.scenarios import is_xsim
+
+    if not is_xsim(job["scenario"]):  # timing lines read the repository stack; a zip brings its own controller
         out += upload.timing(run.get("ticks") or [], codeflow.kpi(run), sources[codeflow.STACK])
     changes = [f"{c['path'].split('/')[-1]} {k['name']} {k['from']} → {k['to']}" for c in job.get("changed") or [] for k in c["constants"]]
     if job.get("origin") == "version":
@@ -507,13 +511,16 @@ def open_case(services, tenant: str, job_id: str) -> dict:
         raise JobError("케이스는 저장소 기준 코드(v1)로 돌린 실행만 열 수 있어요. 바뀐 코드는 케이스 안에서 새 버전으로 보내 주세요")
     if job["case_key"]:
         return {"capsule_key": job["case_key"], "status": "exists"}
+    from handoff.xsim.scenarios import is_xsim
+
+    xsim_scene = is_xsim(job["scenario"])
     run = json.loads(services.objects.get_bytes(f"{tenant}/carla_jobs/{job_id}/run.json"))
     run.pop("handoff_rerun", None)
     with tempfile.TemporaryDirectory(prefix="handover-") as tmp:
         path = Path(tmp) / f"handover_{job_id}.json"
         path.write_text(json.dumps(run), encoding="utf-8")
         local = None
-        if job.get("xsim_key"):  # the zip brought its own scene and code: its local run is that code in the local world
+        if xsim_scene:  # the zip brought its own scene and code: its local run is that code in the local world
             from handoff.xsim import service as xsim
 
             local = xsim.local_run(job)
@@ -523,7 +530,7 @@ def open_case(services, tenant: str, job_id: str) -> dict:
         row = session.get(CarlaJobRecord, job_id)
         data = dict(row.data or {})
         data["case_key"] = accepted["capsule_key"]
-        if job.get("xsim_key"):  # the case's local package is built from this CARLA run (handoff.xsim.package)
+        if xsim_scene:  # the case's local package is built from this CARLA run (handoff.xsim.package)
             from handoff.xsim import service as xsim
 
             xsim.capsule(services, tenant, job)
@@ -570,8 +577,6 @@ class Handover(BaseModel):
 
 def router(services, runs: Callable[[], dict[str, Path]]):
     from fastapi import APIRouter, Header, HTTPException
-    from fastapi.responses import PlainTextResponse, Response
-
     from handoff.xsim import service as xsim
 
     from handoff.upload import UploadError
@@ -662,40 +667,5 @@ def router(services, runs: Callable[[], dict[str, Path]]):
             return handover(services, tenant_of(x_tenant), by=body.by, record_path=path, filename=body.filename, content=body.content)
         except UploadError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    def zip_response(name: str, blob: bytes) -> Response:
-        return Response(blob, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
-
-    def xsim_job(tenant: str, job_id: str) -> dict:
-        job = get_job(services, tenant, job_id)
-        if job is None:
-            raise HTTPException(status_code=404, detail="없는 작업이에요")
-        if not job.get("xsim_key") or job["state"] != "done":
-            raise HTTPException(status_code=409, detail="이 작업에는 로컬 재현 패키지가 없어요 (zip으로 인계한 시나리오의 끝난 작업만)")
-        return job
-
-    @api.post("/v1/carla/jobs/{job_id}/local-package")
-    def job_local_package_create(job_id: str, x_tenant: str | None = Header(default=None)) -> dict:
-        tenant = tenant_of(x_tenant)
-        job = xsim_job(tenant, job_id)
-        if (job.get("result") or {}).get("verdict") != "FAIL":
-            raise HTTPException(status_code=409, detail="CARLA에서 FAIL한 실행만 로컬 재현 패키지로 만들 수 있어요")
-        view_ = xsim.capsule_view(xsim.capsule(services, tenant, job))
-        session = _session(services, tenant)
-        try:
-            row = session.get(CarlaJobRecord, job_id)
-            data = dict(row.data or {})
-            data["local_package"] = {"lines": xsim.capsule_lines(view_), "download": f"/v1/carla/jobs/{job_id}/local-package"}
-            row.data = data
-            _log(row, "로컬 재현 패키지를 만들었어요 (이 CARLA 실행에서 뽑은 조건)")
-            session.commit()
-        finally:
-            session.close()
-        return view_
-
-    @api.get("/v1/carla/jobs/{job_id}/local-package")
-    def job_local_package(job_id: str, x_tenant: str | None = Header(default=None)) -> Response:
-        tenant = tenant_of(x_tenant)
-        return zip_response(*xsim.package(services, tenant, xsim_job(tenant, job_id)))
 
     return api

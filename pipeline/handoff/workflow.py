@@ -221,7 +221,8 @@ def _put(record: CaseFlowRecord, data: dict) -> None:
     record.state = data["state"]
 
 
-def send_version(services: Services, key: str, tenant: str, *, by: str, why: str, files: dict[str, str], origin: str | None = None) -> dict:
+def send_version(services: Services, key: str, tenant: str, *, by: str, why: str, files: dict[str, str], origin: str | None = None,
+                 previous: dict[str, str] | None = None) -> dict:
     """The development team's edit becomes the next version and goes to the test team."""
     with _session(services, tenant) as session:
         row, record = _flow(session, key, tenant)
@@ -230,10 +231,10 @@ def send_version(services: Services, key: str, tenant: str, *, by: str, why: str
             raise NotWaiting(f"지금은 개발팀이 새 버전을 보낼 단계가 아니에요 ({data['state']})")
         if not why.strip():
             raise ValueError("무엇을 왜 고쳤는지 한 줄 적어 주세요")
-        unknown = sorted(set(files) - set(codeflow.SUT_FILES))
+        unknown = sorted(set(files) - set(codeflow.SUT_FILES) - set(previous or {}))
         if unknown:
             raise ValueError(f"이 파일은 고칠 수 없어요: {', '.join(unknown)}")
-        before = codeflow.sources_of(data)
+        before = {**(previous or {}), **codeflow.sources_of(data)}
         edited = {p: s.replace("\r\n", "\n") for p, s in files.items() if s.replace("\r\n", "\n") != before[p]}
         if not edited:
             raise ValueError("바뀐 코드가 없어요. 코드 칸에서 고친 다음 보내 주세요")
@@ -271,8 +272,47 @@ def _queue_carla(services: Services, key: str, tenant: str, version: str, by: st
         _say(services, key, tenant, "dev_team", "carla_runner", "carla_job", f"{version} CARLA 작업을 등록하지 못했어요: {exc}", None)
 
 
+def _scene_job(services: Services, tenant: str, key: str) -> dict | None:
+    """The CARLA job a case was opened from, when that job's code came as a zip with its own scene (handoff.xsim)."""
+    pointer = f"{tenant}/cases/{key}/scene_package.json"
+    if not services.objects.exists(pointer):
+        return None
+    from handoff import carla_jobs
+
+    return carla_jobs.get_job(services, tenant, json.loads(services.objects.get_bytes(pointer))["job_id"])
+
+
+def upload_scene_zip(services: Services, key: str, tenant: str, *, filename: str, content: str, by: str) -> dict:
+    """개발팀 수정 as a zip that carries its own scenario: the zip's controller becomes the next version and goes to CARLA."""
+    import base64
+    import binascii
+
+    from handoff.upload import UploadError
+    from handoff.xsim import service as xsim
+
+    job = _scene_job(services, tenant, key)
+    if job is None:
+        raise UploadError("이 케이스는 zip으로 인계한 시나리오의 케이스가 아니에요. .py 또는 .ipynb를 올려 주세요")
+    try:
+        blob = base64.b64decode(content, validate=True)
+    except (binascii.Error, ValueError):
+        raise UploadError("zip 파일을 읽을 수 없어요") from None
+    scenario, _root, source = xsim.read_zip(blob)
+    if scenario != job["scenario"]:
+        raise UploadError(f"이 케이스는 {job['scenario']} 시나리오예요. zip의 시나리오는 {scenario}예요")
+    path = xsim.path_of(scenario)
+    previous = {path: (job.get("overrides") or {}).get(path, "")}
+    with _session(services, tenant) as session:
+        _, record = _flow(session, key, tenant)
+        if codeflow.sources_of(record.data).get(path, previous[path]).strip() == source.strip():
+            raise UploadError("지금 버전과 같은 코드예요. 고친 controller.py가 든 zip을 올려 주세요")
+    return send_version(services, key, tenant, by=by, why=f"{filename} 업로드", files={path: source}, origin="zip", previous=previous)
+
+
 def upload_code(services: Services, key: str, tenant: str, *, filename: str, content: str, by: str) -> dict:
     """A .py or .ipynb from the development team: mapped onto the package, run, and explained (handoff.upload)."""
+    if filename.lower().endswith(".zip"):
+        return upload_scene_zip(services, key, tenant, filename=filename, content=content, by=by)
     with _session(services, tenant) as session:
         row, record = _flow(session, key, tenant)
         data = dict(record.data)
@@ -480,13 +520,12 @@ def local_package(services: Services, key: str, tenant: str, *, version: str | N
         if record is None:
             raise NotWaiting("이 케이스는 아직 AI 분석이 끝나지 않았어요")
         data, capsule = record.data, _load(services, row)
-    pointer = f"{tenant}/cases/{key}/scene_package.json"
-    if services.objects.exists(pointer):  # a case opened from a handed-over zip that carried its own scene
-        from handoff import carla_jobs
+    job = _scene_job(services, tenant, key)
+    if job is not None:  # a case opened from a handed-over zip that carried its own scene: that version's controller
         from handoff.xsim import service as xsim
 
-        job = carla_jobs.get_job(services, tenant, json.loads(services.objects.get_bytes(pointer))["job_id"])
-        return xsim.package(services, tenant, job)
+        source = codeflow.overrides_of(data, version or data["current"]).get(xsim.path_of(job["scenario"]))
+        return xsim.package(services, tenant, job, source=source, version=version or data["current"])
     m = capsule.manifest
     find = lambda level, kind, sha: video_index.lookup(services, tenant, m.scenario.key, m.scenario.parameter_value, m.seed, level, kind, sha)  # noqa: E731
     name, blob, _case = localpkg.build_zip(data, capsule, version=version, variant=variant, find_video=find)

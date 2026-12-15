@@ -895,9 +895,17 @@ function UploadPanel({ view, flow, account, onDone, onLoadEditor }: {
     if (!file) return;
     setError(null);
     const ext = file.name.includes(".") ? "." + file.name.split(".").at(-1)!.toLowerCase() : "";
-    if (ext !== ".py" && ext !== ".ipynb") { setError(".py 또는 .ipynb만 올릴 수 있어요"); return; }
+    if (ext !== ".py" && ext !== ".ipynb" && ext !== ".zip") { setError(".py, .ipynb 또는 시나리오가 든 .zip만 올릴 수 있어요"); return; }
     setBusy("analyse");
     try {
+      if (ext === ".zip") {  // a zip that carries its own scenario: the server makes it the next version and queues CARLA
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        await call("/v1/capsules/" + view.capsule_key + "/uploads", { method: "POST", body: JSON.stringify({ by: account.name, filename: file.name, content: btoa(bin), encoding: "base64" }) });
+        onDone();
+        return;
+      }
       const content = await file.text();
       setRes(await call<UploadResult>("/v1/capsules/" + view.capsule_key + "/uploads", { method: "POST", body: JSON.stringify({ by: account.name, filename: file.name, content }) }));
     } catch (e) { setError(e instanceof Error ? e.message : "올리지 못했어요"); } finally { setBusy(null); }
@@ -917,9 +925,9 @@ function UploadPanel({ view, flow, account, onDone, onLoadEditor }: {
       <div className="up-drop">
         <label className="s-btn primary small" style={{ display: "inline-block" }}>
           {busy === "analyse" ? "분석 중…" : "파일 선택"}
-          <input type="file" accept=".py,.ipynb,text/x-python,application/x-ipynb+json" data-testid="code-upload" hidden disabled={!!busy} onChange={(e) => { pickFile(e.target.files?.[0]); e.target.value = ""; }} />
+          <input type="file" accept=".py,.ipynb,.zip,text/x-python,application/x-ipynb+json,application/zip" data-testid="code-upload" hidden disabled={!!busy} onChange={(e) => { pickFile(e.target.files?.[0]); e.target.value = ""; }} />
         </label>
-        <span className="faint">.py · .ipynb</span>
+        <span className="faint">.py · .ipynb · .zip</span>
       </div>
       {error && <div className="up-err" data-testid="upload-error">{error}</div>}
       {res && a && (

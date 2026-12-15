@@ -149,7 +149,7 @@ def investigate(services: Services, event: dict) -> dict:
     _say(services, key, tenant, "analysis_agent", "dev_team", "analysis", first["headline"], _analysis_brief(first))
     _step(services, key, tenant, "AnalysisReady", f"v1 · {first['headline']}")
     _film(services, key, tenant, capsule, flow, "v1")
-    a2a.evidence_on_failure(services, tenant, key, "v1", "case_opened")  # the dev agent asks for the evidence of the failure
+    _evidence_once_sent(services, tenant, key, "case_opened")  # the dev agent asks for the evidence, only once the capsule was sent
     return {"capsule_key": key, "status": "diagnosed"}
 
 
@@ -229,9 +229,7 @@ def send_version(services: Services, key: str, tenant: str, *, by: str, why: str
         data = dict(record.data)
         if data["state"] != "dev_fix":
             raise NotWaiting(f"지금은 개발팀이 새 버전을 보낼 단계가 아니에요 ({data['state']})")
-        disp = session.get(CaseDispatchRecord, key)
-        if disp is not None and disp.state != "sent":
-            raise NotWaiting("테스트팀이 아직 캡슐을 전송하지 않았어요")
+        _require_sent(session, key)
         if not why.strip():
             raise ValueError("무엇을 왜 고쳤는지 한 줄 적어 주세요")
         unknown = sorted(set(files) - set(codeflow.SUT_FILES) - set(previous or {}))
@@ -321,6 +319,7 @@ def upload_code(services: Services, key: str, tenant: str, *, filename: str, con
         data = dict(record.data)
         if data["state"] != "dev_fix":
             raise NotWaiting(f"코드 파일은 개발팀 수정 단계에서 올릴 수 있어요 (지금: {data['state']})")
+        _require_sent(session, key)
         capsule = _load(services, row)
     m = capsule.manifest
     find = lambda level, kind, sha: video_index.lookup(services, tenant, m.scenario.key, m.scenario.parameter_value, m.seed, level, kind, sha)  # noqa: E731
@@ -633,7 +632,7 @@ def _ensure_flow(services: Services, key: str, tenant: str) -> None:
         if session.get(CaseFlowRecord, key) is None:
             session.add(CaseFlowRecord(capsule_key=key, tenant_id=tenant, state=flow["state"], data=flow))
     _step(services, key, tenant, "AnalysisReady", f"v1 · {flow['analyses'][-1]['headline']}")
-    a2a.evidence_on_failure(services, tenant, key, "v1", "case_opened")
+    _evidence_once_sent(services, tenant, key, "case_opened")
 
 
 def get_capsule(services: Services, key: str, tenant: str) -> dict | None:
@@ -679,13 +678,40 @@ def _dispatch_view(row: CaseDispatchRecord | None) -> dict | None:
     return {"state": row.state, **(row.data or {})}
 
 
+def _dispatch_of(session, key: str) -> dict:
+    """The case's capsule as the test team bundles it. No row (an older case, or a case reopened by another run) is a draft:
+    nothing reaches the dev team until the test engineer presses 전송."""
+    found = _dispatch_view(session.get(CaseDispatchRecord, key))
+    return found if found is not None else {"state": "draft", **_default_dispatch("테스트팀"), "created_at": None}
+
+
+def _is_sent(session, key: str) -> bool:
+    row = session.get(CaseDispatchRecord, key)
+    return row is not None and row.state == "sent"
+
+
+def _require_sent(session, key: str) -> None:
+    if not _is_sent(session, key):
+        raise NotWaiting("테스트팀이 아직 캡슐을 전송하지 않았어요")
+
+
+def _evidence_once_sent(services: Services, tenant: str, key: str, trigger: str) -> None:
+    """The dev agent asks the test agent for the failure's evidence only once the capsule has been sent (it is the dev side acting)."""
+    with _session(services, tenant) as session:
+        sent = _is_sent(session, key) and session.get(CaseFlowRecord, key) is not None
+    if sent:
+        a2a.evidence_on_failure(services, tenant, key, "v1", trigger)
+
+
 def _dispatch_row(session, key: str, tenant: str) -> CaseDispatchRecord:
     cap = session.get(CapsuleRecord, key)
     if cap is None or cap.tenant_id != tenant:
         raise MissingCapsule(key)
     row = session.get(CaseDispatchRecord, key)
-    if row is None:
-        raise DispatchError("이 케이스는 캡슐 동봉 단계가 없어요 (이미 개발팀에 가 있는 케이스예요)")
+    if row is None:  # an older case or one reopened by another run: it starts its draft now
+        row = CaseDispatchRecord(capsule_key=key, tenant_id=tenant, state="draft", data=_default_dispatch("테스트팀"))
+        session.add(row)
+        session.flush()
     return row
 
 
@@ -756,6 +782,7 @@ def send_dispatch(services: Services, key: str, tenant: str, *, by: str) -> dict
     _say(services, key, tenant, "test_team", "dev_team", "capsule_sent", f"{by}: 캡슐 전송 (심각도 {sev})" + (f" · {out['notes'][:300]}" if out.get("notes") else ""),
          {"severity": out.get("severity"), "notes": out.get("notes"), "exclude_files": out.get("exclude_files"), "evidence": out.get("evidence"), "run": out.get("run")})
     _step(services, key, tenant, "CapsuleSent", f"{by} · 심각도 {sev}")
+    _evidence_once_sent(services, tenant, key, "capsule_sent")
     return out
 
 
@@ -769,10 +796,10 @@ def run_capsule(services: Services, key: str, tenant: str, *, by: str, target: s
     with _session(services, tenant) as session:
         row, record = _flow(session, key, tenant)
         disp = session.get(CaseDispatchRecord, key)
-        if disp is not None and disp.state != "sent":
+        if disp is None or disp.state != "sent":
             raise DispatchError("테스트팀이 아직 이 캡슐을 전송하지 않았어요")
         data = dict(record.data)
-        settings = (disp.data or {}).get("run", {}) if disp is not None else {}
+        settings = (disp.data or {}).get("run", {})
         scenario = row.manifest["scenario"]
         value, seed = scenario.get("parameter_value"), int(row.manifest.get("seed", 0))
         version = data["current"]
@@ -793,9 +820,6 @@ def run_capsule(services: Services, key: str, tenant: str, *, by: str, target: s
         made.append(_run_local(services, tenant, key, capsule, data, version, scenario["key"], value, seed, overrides, by))
     with _session(services, tenant) as session:
         disp = session.get(CaseDispatchRecord, key)
-        if disp is None:  # an older case: keep the run list anyway
-            disp = CaseDispatchRecord(capsule_key=key, tenant_id=tenant, state="sent", data={**_default_dispatch(by), "sent_by": None, "sent_at": None})
-            session.add(disp)
         d = json.loads(json.dumps(disp.data or {}))
         d["runs"] = (d.get("runs") or [])[-18:] + made
         disp.data = d
@@ -1048,9 +1072,9 @@ def _view(session, row: CapsuleRecord) -> dict:
         capsule_scenario = row.manifest["scenario"]["key"]
         flow = {**flow, "carla": {"file": f"{capsule_scenario}_sil_carla_{flow['current']}.json", "bundle": f"{capsule_scenario}_{flow['current']}_code.json",
                                   "command": f"python -m handoff.rerun_local {capsule_scenario}_{flow['current']}_code.json --backend carla --level sil -o {capsule_scenario}_sil_carla_{flow['current']}.json"}}
-    dispatch = _dispatch_view(session.get(CaseDispatchRecord, row.capsule_key))
+    dispatch = _dispatch_of(session, row.capsule_key)
     stage = codeflow.stage_of(row.status, record.data if record is not None else None)
-    if dispatch is not None and dispatch["state"] == "draft":
+    if dispatch["state"] == "draft":
         stage = {"index": 2, "state": "draft", "turn": "test", "label": "캡슐 동봉 중 (테스트팀)", "tone": "warning"}
     return {
         "flow": flow,

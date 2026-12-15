@@ -102,7 +102,7 @@ class CaseFlowRecord(Base):
 class CaseDispatchRecord(Base):
     """The capsule as the test team bundles it before it goes to the dev team: notes, severity, what is enclosed, run settings.
 
-    state "draft" while the test engineer edits it, "sent" after 전송. A case with no row (made before this existed) counts as sent.
+    state "draft" while the test engineer edits it, "sent" after 전송. A case with no row counts as a draft: nothing reaches the dev team before 전송.
     """
 
     __tablename__ = "case_dispatch"

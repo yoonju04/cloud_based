@@ -26,8 +26,8 @@ function Inbox({ by }: { by: string }) {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Only capsules the test team has sent (전송). A draft is still with the test team; cases made before bundling existed have no dispatch.
-  const all = [...(capsules ?? [])].filter((c) => (c.dispatch ? c.dispatch.state === "sent" : c.status === "diagnosed"))
+  // Only capsules the test team has sent (전송). Anything else (a draft, or no dispatch at all) is still with the test team.
+  const all = [...(capsules ?? [])].filter((c) => c.dispatch?.state === "sent")
     .sort((a, b) => Number(b.stage?.turn === "dev") - Number(a.stage?.turn === "dev"));
   const count = (f: (c: CapsuleSummary) => boolean) => all.filter(f).length;
 

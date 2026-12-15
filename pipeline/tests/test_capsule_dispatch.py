@@ -98,3 +98,39 @@ def test_the_dev_team_runs_the_received_capsule_without_moving_the_case(client):
     assert done["state"] == "done" and "캡슐 실행" in (done["case_note"] or "")
     view = client.get(f"/v1/capsules/{key}").json()
     assert view["flow"]["state"] == "dev_fix" and len(view["dispatch"]["runs"]) == 2
+
+def _skills(client, key):
+    return [t.get("skill") or (t.get("metadata") or {}).get("skill") for t in client.get(f"/v1/capsules/{key}/a2a/tasks").json().get("tasks", [])]
+
+
+def test_a_case_reopened_by_another_run_or_without_a_dispatch_never_reaches_the_dev_team_before_send(client):
+    """The live bug: the same failure run again maps to the same case key; that older case had no dispatch row and counted as sent."""
+    from handoff.db import CaseDispatchRecord
+    from handoff.workflow import process_one
+
+    job, _ = _failed_curve_job(client)
+    key = client.post(f"/v1/carla/jobs/{job['id']}/case?by=정윤주").json()["capsule_key"]
+    process_one(client.services)
+    assert "request_evidence" not in str(_skills(client, key))  # the dev agent does not act on a draft
+    session = client.services.sessions()
+    try:  # as if the case was made before bundling existed
+        session.delete(session.get(CaseDispatchRecord, key))
+        session.commit()
+    finally:
+        session.close()
+    listed = [c for c in client.get("/v1/capsules").json()["capsules"] if c["capsule_key"] == key][0]
+    assert listed["dispatch"]["state"] == "draft"  # no row is a draft, not "sent"
+    assert client.post(f"/v1/capsules/{key}/run", json={"by": "전수빈", "target": "local"}).status_code == 422
+
+    again, _ = _failed_curve_job(client)  # the same failure, uploaded again
+    reopened = client.post(f"/v1/carla/jobs/{again['id']}/case?by=정윤주").json()
+    assert reopened["capsule_key"] == key and reopened["status"] != "queued"
+    view = client.get(f"/v1/capsules/{key}").json()
+    assert view["dispatch"]["state"] == "draft" and view["stage"]["turn"] == "test"
+    assert not any(e["step"] == "CapsuleSent" and e["capsule_key"] == key for e in client.get("/v1/events").json()["events"])
+    assert client.post(f"/v1/carla/jobs/{again['id']}/case").json()["capsule_key"] == key  # opening it from the job again keeps the draft
+    assert client.get(f"/v1/capsules/{key}").json()["dispatch"]["state"] == "draft"
+
+    assert client.post(f"/v1/capsules/{key}/dispatch/send", json={"by": "정윤주"}).json()["state"] == "sent"
+    assert client.get(f"/v1/capsules/{key}").json()["stage"]["turn"] == "dev"
+    assert "request_evidence" in str(_skills(client, key))  # now the dev agent asks for the evidence

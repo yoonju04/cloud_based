@@ -536,6 +536,9 @@ def open_case(services, tenant: str, job_id: str, *, by: str = "테스트팀") -
     if not job["baseline"]:
         raise JobError("케이스는 저장소 기준 코드(v1)로 돌린 실행만 열 수 있어요. 바뀐 코드는 케이스 안에서 새 버전으로 보내 주세요")
     if job["case_key"]:
+        from handoff.workflow import start_draft
+
+        start_draft(services, job["case_key"], tenant, by=by)
         return {"capsule_key": job["case_key"], "status": "exists"}
     from handoff.xsim.scenarios import is_xsim
 
@@ -566,10 +569,10 @@ def open_case(services, tenant: str, job_id: str, *, by: str = "테스트팀") -
         session.commit()
     finally:
         session.close()
-    if accepted.get("status") == "queued":
-        from handoff.workflow import start_draft
+    # also when the same failure already had a case (same scene, value, seed, code -> same key): it must not skip the draft
+    from handoff.workflow import start_draft
 
-        start_draft(services, accepted["capsule_key"], tenant, by=by)
+    start_draft(services, accepted["capsule_key"], tenant, by=by)
     return accepted
 
 

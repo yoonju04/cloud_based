@@ -210,8 +210,8 @@ def create_app(services: Services) -> FastAPI:
             accepted = submit(services, capsule)
         except (RejectedCapsule, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        if accepted["status"] == "queued":  # a new case stays with the test team as a draft capsule until 전송
-            start_draft(services, accepted["capsule_key"], x_tenant or services.settings.tenant, by=by)
+        # new or already known (same key): the case stays with the test team as a draft capsule until 전송
+        start_draft(services, accepted["capsule_key"], x_tenant or services.settings.tenant, by=by)
         return JSONResponse(accepted, status_code=202 if accepted["status"] == "queued" else 200)
 
     @app.get("/v1/capsules/{capsule_key}/handoff", response_class=PlainTextResponse)

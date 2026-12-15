@@ -287,7 +287,7 @@ function Overview({ view, vids, account }: { view: CapsuleView; vids: CaseVideos
   return (
     <>
       <StatusBanner view={view} vids={vids} />
-      {account.role === "dev" && view.dispatch && <ReceivedCapsule view={view} account={account} />}
+      {account.role === "dev" && view.dispatch?.state === "sent" && <ReceivedCapsule view={view} account={account} />}
 
       <div className="ov">
         <section className="s-card">

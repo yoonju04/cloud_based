@@ -524,3 +524,11 @@ body.agent-open .sim { padding-right: 400px; }
   .ad-sims, .ad-chips { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ad-detail-head { flex-direction: column; }
 }
+
+/* 내 PC esmini 재현 (components/EsminiRunner.tsx) */
+.er { margin-top: 10px; }
+.er .cr-head { align-items: center; }
+.er-table { margin-top: 8px; background: #fff; border: 1px solid var(--s-line); border-radius: 6px; }
+.er-table td, .er-table th { padding: 7px 10px; }
+.er-ok { color: var(--s-success, #1e8e3e); }
+.er-bad { color: var(--s-danger, #c0392b); }

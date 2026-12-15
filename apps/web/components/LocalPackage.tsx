@@ -1,14 +1,17 @@
 "use client";
 
 import type { Flow } from "../lib/handoff";
+import { EsminiRunner } from "./EsminiRunner";
 
 /** 로컬 실행 패키지 (esmini): the case at a code version as a zip that runs on the developer's PC (pipeline/handoff/localpkg.py). */
-export function LocalPackage({ capsuleKey, flow, version, withUpload }: { capsuleKey: string; flow: Flow; version: string; withUpload?: boolean }) {
+export function LocalPackage({ capsuleKey, flow, version, withUpload, by }: { capsuleKey: string; flow: Flow; version: string; withUpload?: boolean; by?: string }) {
   const base = "/v1/capsules/" + capsuleKey + "/local-package?version=" + encodeURIComponent(version);
   const analysis = flow.analyses.filter((a) => a.version === version && a.suggestion).at(-1);
   const s = analysis?.suggestion;
   const upload = withUpload ? flow.uploads?.at(-1) : undefined;
   return (
+    <>
+    {by && <EsminiRunner capsuleKey={capsuleKey} flow={flow} version={version} by={by} />}
     <div className="s-callout lp" data-testid="local-package">
       <div style={{ fontWeight: 600 }}>로컬 실행 패키지 다운로드 (esmini)</div>
       <p className="muted" style={{ margin: "4px 0 8px" }}>
@@ -22,5 +25,6 @@ export function LocalPackage({ capsuleKey, flow, version, withUpload }: { capsul
       </div>
       <p className="faint" style={{ margin: "6px 0 0" }}>준비물: Python 3.9 이상, 인터넷(처음 한 번 esmini 다운로드). 따로 설치할 파이썬 패키지는 없어요.</p>
     </div>
+    </>
   );
 }

@@ -184,7 +184,7 @@ function Case({ id, account }: { id: string; account: Account }) {
           ))}
         </div>
 
-        {shown === "overview" && <Overview view={view} vids={vids} />}
+        {shown === "overview" && <Overview view={view} vids={vids} account={account} />}
         {account.role === "dev" && (
           <div hidden={shown !== "code"}>
             <CodeTab view={view} account={account} onDone={done} now={!passed && view.stage.index === 3} applyAsk={applyAsk} onApplied={() => setApplyAsk(0)} focus={focus} />
@@ -267,7 +267,7 @@ function AdapterCard({ view }: { view: CapsuleView }) {
   );
 }
 
-function Overview({ view, vids }: { view: CapsuleView; vids: CaseVideos | null }) {
+function Overview({ view, vids, account }: { view: CapsuleView; vids: CaseVideos | null; account: Account }) {
   const flow = view.flow;
   const r = view.result;
   const p = flow?.package;
@@ -280,7 +280,7 @@ function Overview({ view, vids }: { view: CapsuleView; vids: CaseVideos | null }
         <section className="s-card">
           <h2>AI 분석</h2>
           {flow && flow.analyses.length ? <AnalysisView flow={flow} /> : <p className="muted" style={{ margin: 0 }}>아직 없음</p>}
-          {flow && flow.analyses.length > 0 && <LocalPackage capsuleKey={view.capsule_key} flow={flow} version={flow.analyses[flow.analyses.length - 1].version} />}
+          {flow && flow.analyses.length > 0 && <LocalPackage capsuleKey={view.capsule_key} flow={flow} version={flow.analyses[flow.analyses.length - 1].version} by={account.role === "dev" ? account.name : undefined} />}
         </section>
         <div className="ov-side">
           <section className="s-card">
@@ -651,7 +651,7 @@ function CodeTab({ view, account, onDone, now, applyAsk, onApplied, focus }: {
         <button className="s-btn small" data-testid="download-zip" disabled={!files} onClick={() => files && downloadZip(zipName, filesFor(files))}>⤓ 전체 받기 (.zip)</button>
       </div>
 
-      {editable && <LocalPackage capsuleKey={view.capsule_key} flow={flow} version={a.version} withUpload />}
+      {editable && <LocalPackage capsuleKey={view.capsule_key} flow={flow} version={a.version} withUpload by={account.name} />}
 
       {editable && uploadOpen && (
         <UploadPanel view={view} flow={flow} account={account} onDone={onDone}

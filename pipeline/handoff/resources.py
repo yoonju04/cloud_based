@@ -15,6 +15,7 @@ from typing import Any, Protocol
 
 from handoff.db import DbAudit, init_db, make_engine, make_session_factory
 import handoff.carla_jobs  # noqa: F401,E402  (registers the CARLA job tables before init_db)
+import handoff.esmini_jobs  # noqa: F401,E402  (registers the esmini job tables before init_db)
 from handoff.llm import BedrockProvider, LLMProvider, MockProvider, OpenAIProvider
 
 

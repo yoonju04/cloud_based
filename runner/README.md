@@ -38,3 +38,19 @@ runner/runner.env.local에 HANDOFF_API, HANDOFF_RUNNER_TOKEN, RUNNER_PYTHON, CAR
 | RUNNER_POLL_S / RUNNER_JOB_TIMEOUT_S | 2 / 900 | polling 간격, 작업 제한 시간 |
 
 CARLA 연결이 실패하면 한 번 다시 시도하고, 그래도 안 되면 한국어 사유로 작업을 "실패"로 보고해요. 결과는 서버가 코드 해시·시뮬레이터·시나리오를 확인한 뒤에만 받아요.
+
+## 개발자 PC esmini 실행기 (esmini_runner.py)
+
+케이스 화면의 **"내 PC esmini로 돌리기"**를 누르면 서버가 esmini 작업을 큐에 넣고, 개발자 PC의 이 실행기가 가져가서
+같은 버전의 코드를 esmini로 **로컬 조건(이상적)과 SIL 조건** 두 번 돌린 뒤 결과를 올려요. zip을 받거나 터미널을 열 필요가 없어요.
+CARLA 실행기와 같은 토큰(HANDOFF_RUNNER_TOKEN)을 쓰지만 큐는 따로라서 서로의 작업을 가져가지 않아요.
+
+1. runner\esmini.env.local (git에 안 올라가요)
+
+       HANDOFF_API=http://handoff-alb-....elb.amazonaws.com
+       HANDOFF_RUNNER_TOKEN=<서버와 같은 토큰>
+       ESMINI_LIB_PATH=C:\Users\<me>\tools\esmini-demo\bin\esminiLib.dll
+       RUNNER_NAME=개발자 PC
+
+2. 켜기 / 끄기: `powershell -File runner\start_esmini_runner.ps1` / `powershell -File runner\stop_esmini_runner.ps1`
+   (pipeline\.venv의 python을 써요). 로그: runner\logs\esmini_runner.log. 케이스 화면에 "연결됨"이 뜨면 준비 끝.

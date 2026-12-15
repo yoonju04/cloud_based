@@ -9,7 +9,7 @@ import type { ResultDetailsData } from "./ResultDetails";
 /** The CARLA job queue (handoff.carla_jobs): runner status, jobs, and each real CARLA result. */
 export type CarlaResult = { verdict: "PASS" | "FAIL"; contact_s: number | null; contact_speed_mps: number | null; min_gap_m: number | null; min_ttc_s: number | null; brake_request_s: number | null; ticks: number };
 export type CarlaJob = {
-  id: string; origin: "handover" | "version" | "capsule_run"; capsule_key: string | null; version: string | null; by: string; scenario: string; value: number | null; seed: number;
+  id: string; origin: "handover" | "version" | "capsule_run" | "sweep"; capsule_key: string | null; version: string | null; by: string; scenario: string; value: number | null; seed: number;
   code_sha: string; state: "queued" | "running" | "done" | "failed"; state_label: string; progress: number; message: string; runner_id: string | null;
   created_at: string; claimed_at: string | null; finished_at: string | null; total_s: number | null; filename: string | null; kind: string | null;
   changed: { path: string; constants: { name: string; from: string; to: string }[] }[]; predicted: { verdict: string; contact_s: number | null; min_gap_m: number | null } | null;
@@ -77,7 +77,7 @@ export function verdictText(r: CarlaResult) {
 }
 
 export const jobName = (job: CarlaJob) => job.title ?? SCENARIO_TITLE[job.scenario] ?? job.scenario;
-export const jobSource = (job: CarlaJob) => (job.origin === "version" ? job.capsule_key + " · " + job.version : job.origin === "capsule_run" ? job.capsule_key + " · " + job.version + " · 개발팀 캡슐 실행" : "코드 인계 · " + (job.filename ?? "코드"));
+export const jobSource = (job: CarlaJob) => (job.origin === "version" ? job.capsule_key + " · " + job.version : job.origin === "capsule_run" ? job.capsule_key + " · " + job.version + " · 개발팀 캡슐 실행" : job.origin === "sweep" ? job.capsule_key + " · 경계 탐색 · " + (job.filename ?? "") : "코드 인계 · " + (job.filename ?? "코드"));
 
 /** The work area only lists jobs compactly; the video, AI analysis and repeats are on the job's own page (/jobs/<id>). */
 export function JobTable({ jobs, onChange }: { jobs: CarlaJob[]; onChange?: () => void }) {

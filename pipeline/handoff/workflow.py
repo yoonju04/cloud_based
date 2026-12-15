@@ -786,6 +786,147 @@ def send_dispatch(services: Services, key: str, tenant: str, *, by: str) -> dict
     return out
 
 
+SWEEP_MAX_POINTS, SWEEP_MIN_POINTS, SWEEP_KEEP = 9, 3, 6
+
+
+def judge(result: dict | None, criteria: list | None = None) -> dict | None:
+    """Pass/fail of one point. For now the existing verdict logic (no collision, no phantom brake; codeflow.passed).
+    `criteria` is the hook for test-defined pass/fail rules: they would replace this verdict later without touching the sweep."""
+    if not result or result.get("verdict") not in ("PASS", "FAIL"):
+        return None
+    return {"passed": codeflow.passed(result), "basis": "기존 판정 (충돌 여부)"}
+
+
+def sweep_parameters(services: Services, key: str, tenant: str) -> dict:
+    """The scenario parameters a sweep can vary: the capsule's own swept parameter (from its scenario), with its current value."""
+    with _session(services, tenant) as session:
+        row = session.get(CapsuleRecord, key)
+        if row is None or row.tenant_id != tenant:
+            raise MissingCapsule(key)
+        scenario = row.manifest["scenario"]
+    label = scenario.get("parameter") or "parameter"
+    from handoff.xsim import scenarios as xs
+
+    if xs.is_xsim(scenario["key"]):
+        label = xs.build(scenario["key"], scenario.get("parameter_value")).value_label
+    value = scenario.get("parameter_value")
+    return {"capsule_key": key, "scenario": scenario["key"], "parameters": [{"name": scenario.get("parameter") or "parameter", "label": label, "value": value}],
+            "mode": "carla", "max_points": SWEEP_MAX_POINTS, "min_points": SWEEP_MIN_POINTS, "default_points": 5,
+            "note": "한 점마다 CARLA 작업 1개가 테스트 PC 실행기로 가요. 작업마다 CARLA를 비우고 시작해요."}
+
+
+def _point_view(services: Services, tenant: str, point: dict) -> dict:
+    from handoff import carla_jobs
+
+    job = carla_jobs.get_job(services, tenant, point["job_id"]) if point.get("job_id") else None
+    out = {"value": point["value"], "job_id": point.get("job_id"), "state": job["state"] if job else "failed", "state_label": job["state_label"] if job else "작업 없음",
+           "progress": job["progress"] if job else 0.0, "message": job["message"] if job else "", "verdict": None, "passed": None, "min_gap_m": None,
+           "contact_s": None, "min_ttc_s": None, "video": None}
+    result = (job or {}).get("result")
+    if job and job["state"] == "done" and result:
+        judged = judge(result)
+        out.update(verdict=result.get("verdict"), passed=judged["passed"] if judged else None, min_gap_m=result.get("min_gap_m"), contact_s=result.get("contact_s"),
+                   min_ttc_s=result.get("min_ttc_s"), video=(job.get("video") or {}).get("url"), basis=judged["basis"] if judged else None)
+    return out
+
+
+def boundary_of(points: list[dict]) -> list[dict]:
+    """Where the result flips between neighbouring judged points. The boundary lies inside the interval, not at a measured value."""
+    judged = sorted((p for p in points if p.get("passed") is not None), key=lambda p: p["value"])
+    out = []
+    for a, b in zip(judged, judged[1:]):
+        if a["passed"] != b["passed"]:
+            between = [p for p in points if a["value"] < p["value"] < b["value"]]  # points that failed to run or are still running
+            out.append({"from": a["value"], "to": b["value"], "from_passed": a["passed"], "to_passed": b["passed"], "unjudged_between": len(between)})
+    return out
+
+
+def sweeps_view(services: Services, key: str, tenant: str) -> dict:
+    """The sweeps attached to the capsule, with each point's real CARLA job result as far as it has finished."""
+    with _session(services, tenant) as session:
+        cap = session.get(CapsuleRecord, key)
+        if cap is None or cap.tenant_id != tenant:
+            raise MissingCapsule(key)
+        disp = session.get(CaseDispatchRecord, key)
+        stored = json.loads(json.dumps(((disp.data or {}).get("sweeps") if disp is not None else None) or []))
+    out = []
+    for sweep in stored:
+        points = [_point_view(services, tenant, p) for p in sweep["points"]]
+        finished = [p for p in points if p["state"] in ("done", "failed")]
+        out.append({**{k: v for k, v in sweep.items() if k != "points"}, "points": points, "boundary": boundary_of(points),
+                    "finished": len(finished), "total": len(points), "done": len(finished) == len(points),
+                    "judged": sum(1 for p in points if p["passed"] is not None), "failed": sum(1 for p in points if p["state"] == "failed")})
+    return {"capsule_key": key, "sweeps": out}
+
+
+def run_sweep(services: Services, key: str, tenant: str, *, by: str, parameter: str, start: float, end: float, steps: int) -> dict:
+    """경계 탐색: queue one real CARLA job per value between start and end (same code, same seed); the PC runner empties CARLA before each job.
+
+    Only while the capsule is still a draft: the sweep is part of what the test team sends. Each point is judged by `judge` (the existing verdict)."""
+    import math
+    import uuid
+
+    from handoff import carla_jobs
+
+    params = sweep_parameters(services, key, tenant)["parameters"]
+    if parameter not in [p["name"] for p in params]:
+        raise DispatchError("이 장면에서 바꿀 수 있는 값이 아니에요: " + str(parameter))
+    start, end, steps = float(start), float(end), int(steps)
+    if not (math.isfinite(start) and math.isfinite(end)) or not start < end:
+        raise DispatchError("범위는 시작값 < 끝값이어야 해요")
+    if not SWEEP_MIN_POINTS <= steps <= SWEEP_MAX_POINTS:
+        raise DispatchError(f"점 개수는 {SWEEP_MIN_POINTS}~{SWEEP_MAX_POINTS}개예요 (점마다 CARLA 실행이 한 번씩 돌아요)")
+    if any(not s["done"] for s in sweeps_view(services, key, tenant)["sweeps"]):
+        raise DispatchError("아직 돌고 있는 경계 탐색이 있어요. 끝나거나 지운 다음에 새로 시작하세요")
+    with _session(services, tenant) as session:
+        row, record = _flow(session, key, tenant)
+        disp = _dispatch_row(session, key, tenant)
+        if disp.state != "draft":
+            raise DispatchError("이미 개발팀에 전송한 캡슐이에요. 전송한 뒤에는 경계 탐색을 추가할 수 없어요")
+        data = dict(record.data)
+        scenario = row.manifest["scenario"]
+        seed = int(row.manifest.get("seed", 0))
+        version = data["current"]
+        overrides = codeflow.overrides_of(data, version)
+    sweep_id = "sw_" + uuid.uuid4().hex[:8]
+    values = [round(start + (end - start) * i / (steps - 1), 4) for i in range(steps)]
+    points = []
+    for i, value in enumerate(values):
+        job = carla_jobs.enqueue(services, tenant, origin="sweep", scenario=scenario["key"], value=value, seed=seed, overrides=overrides, by=by, capsule_key=key,
+                                 version=version, extra={"filename": f"경계 탐색 {i + 1}/{steps} · {parameter} {value}", "sweep_id": sweep_id, "sweep_index": i, "repeats": 1})
+        points.append({"value": value, "job_id": job["id"]})
+    label = next(p["label"] for p in params if p["name"] == parameter)
+    entry = {"id": sweep_id, "parameter": parameter, "label": label, "start": start, "end": end, "steps": steps, "version": version, "seed": seed,
+             "mode": "carla", "by": by, "at": codeflow.now(), "points": points}
+    with _session(services, tenant) as session:
+        disp = _dispatch_row(session, key, tenant)
+        d = json.loads(json.dumps(disp.data or {}))
+        d["sweeps"] = (d.get("sweeps") or [])[-(SWEEP_KEEP - 1):] + [entry]
+        d.setdefault("history", []).append({"at": entry["at"], "by": by, "what": f"경계 탐색 시작 ({label} {start}~{end}, {steps}점, CARLA)"})
+        disp.data = d
+    return next(s for s in sweeps_view(services, key, tenant)["sweeps"] if s["id"] == sweep_id)
+
+
+def delete_sweep(services: Services, key: str, tenant: str, *, by: str, sweep_id: str) -> dict:
+    """Take a sweep out of the draft capsule. Points still waiting for the runner are cancelled; one already running is left to finish."""
+    from handoff import carla_jobs
+
+    with _session(services, tenant) as session:
+        disp = _dispatch_row(session, key, tenant)
+        if disp.state != "draft":
+            raise DispatchError("이미 개발팀에 전송한 캡슐이에요. 전송한 뒤에는 지울 수 없어요")
+        d = json.loads(json.dumps(disp.data or {}))
+        gone = [s for s in d.get("sweeps") or [] if s["id"] == sweep_id]
+        if not gone:
+            raise DispatchError("그런 경계 탐색이 없어요")
+        d["sweeps"] = [s for s in d["sweeps"] if s["id"] != sweep_id]
+        d.setdefault("history", []).append({"at": codeflow.now(), "by": by, "what": "경계 탐색 지움"})
+        disp.data = d
+    for point in gone[0]["points"]:
+        carla_jobs.cancel_queued(services, tenant, point["job_id"], "경계 탐색을 지워서 취소했어요")
+    return sweeps_view(services, key, tenant)
+
+
 def run_capsule(services: Services, key: str, tenant: str, *, by: str, target: str) -> dict:
     """The dev engineer runs the capsule they received: the current version on CARLA (runner queue) and/or in the local Python world.
 

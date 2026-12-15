@@ -11,6 +11,7 @@ import { A2APanel } from "../../../components/A2APanel";
 import { LocalPackage } from "../../../components/LocalPackage";
 import { SimVideos, type VideoSlot } from "../../../components/SimVideos";
 import { AgentChat } from "../../../components/AgentChat";
+import { SweepPanel } from "../../../components/Sweep";
 import { HOME, type Account } from "../../../lib/account";
 import { downloadText, downloadZip } from "../../../lib/download";
 import type { CarlaStatus } from "../../../components/CarlaRunner";
@@ -1276,6 +1277,7 @@ function BundleTab({ view, vids, account, onDone }: { view: CapsuleView; vids: C
           )}
         </div>
       </div>
+      <SweepPanel capsuleKey={view.capsule_key} by={account.name} editable={editable} />
       {slots && (
         <section className="s-card">
           <h2>동봉될 영상 · 로컬 vs 클라우드</h2>
@@ -1363,6 +1365,7 @@ function ReceivedCapsule({ view, account }: { view: CapsuleView; account: Accoun
           </tbody>
         </table>
       )}
+      <SweepPanel capsuleKey={view.capsule_key} by="" editable={false} />
       <p className="faint" style={{ margin: "8px 0 0" }}>캡슐 실행은 케이스 단계를 바꾸지 않아요. 고친 코드는 '코드' 탭에서 새 버전으로 보내 주세요.</p>
     </section>
   );

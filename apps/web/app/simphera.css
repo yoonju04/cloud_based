@@ -572,3 +572,9 @@ body.agent-open .sim { padding-right: 400px; }
 .rc-notes { white-space: pre-wrap; margin: 10px 0 4px; padding: 10px 12px; background: var(--s-accent-bg); border-radius: 4px; }
 .rc-run { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border-top: 1px solid var(--s-line); padding-top: 10px; }
 
+
+.sw-form { align-items: center; flex-wrap: wrap; gap: 10px; }
+.sw-form label { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
+.sw-result { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--s-line); }
+.sw-plot { width: 100%; max-width: 560px; height: auto; display: block; margin-top: 8px; background: #fff; border: 1px solid var(--s-line); border-radius: 6px; }
+tr.sw-edge td { background: #fffbeb; }

@@ -160,6 +160,21 @@ def enqueue(services, tenant: str, *, origin: str, scenario: str, value, seed: i
         session.close()
 
 
+def cancel_queued(services, tenant: str, job_id: str, why: str) -> bool:
+    """A job nobody has claimed yet is closed as failed so the runner never takes it. A running job is left alone."""
+    session = _session(services, tenant)
+    try:
+        row = session.get(CarlaJobRecord, job_id)
+        if row is None or row.tenant_id != tenant or row.state != "queued":
+            return False
+        row.state, row.finished_at, row.updated_at, row.message = "failed", _now(), _now(), why
+        _log(row, why, who="server")
+        session.commit()
+        return True
+    finally:
+        session.close()
+
+
 def enqueue_version(services, key: str, tenant: str, version: str, by: str) -> dict | None:
     """A new case version also goes to the CARLA runner (stage 5 then gets a real CARLA rerun)."""
     from handoff import codeflow
@@ -381,6 +396,8 @@ def _into_case(services, tenant: str, job: dict, run: dict, clip: dict) -> tuple
 
     if job.get("origin") == "capsule_run":  # the developer's own run of the capsule: shown with the case, never counted as the test team's rerun
         return None, f"개발팀 캡슐 실행 ({job['version']}) · 케이스 단계는 그대로예요"
+    if job.get("origin") == "sweep":  # one point of the test team's boundary search: part of the draft capsule, not a rerun of a version
+        return None, f"경계 탐색의 한 점 ({job['version']}) · 케이스 단계는 그대로예요"
     try:
         case = workflow.get_capsule(services, job["capsule_key"], tenant) or {}
         flow = case.get("flow") or {}

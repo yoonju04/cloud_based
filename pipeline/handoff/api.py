@@ -18,7 +18,7 @@ from handoff.resources import Services, Settings, build_services, object_key
 from handoff.report import markdown
 from handoff.chat import answer as case_chat
 from handoff.workflow import (MissingCapsule, NotWaiting, RejectedCapsule, add_carla_rerun, add_result, code, code_bundle, decide, get_capsule,
-                              list_audit, list_capsules, list_events, local_package, replay, rerun, run_capsule, send_dispatch, send_version, start_draft, submit,
+                              list_audit, list_capsules, list_events, local_package, replay, rerun, run_capsule, run_sweep, delete_sweep, sweep_parameters, sweeps_view, send_dispatch, send_version, start_draft, submit,
                               update_dispatch, upload_code, videos)
 from handoff import a2a as agents
 from handoff import videos as video_index
@@ -98,6 +98,14 @@ class DispatchBody(BaseModel):
 
 class SendBody(BaseModel):
     by: str = Field(default="테스트팀", min_length=1, max_length=64)
+
+
+class SweepBody(BaseModel):
+    by: str = Field(default="테스트팀", min_length=1, max_length=64)
+    parameter: str = Field(min_length=1, max_length=80)
+    start: float
+    end: float
+    steps: int = 5
 
 
 class CapsuleRunBody(BaseModel):
@@ -251,6 +259,24 @@ def create_app(services: Services) -> FastAPI:
     def send_capsule(capsule_key: str, body: SendBody, x_tenant: str | None = Header(default=None)) -> dict:
         """전송: the capsule goes to the dev team's inbox."""
         return _step(lambda tenant: send_dispatch(services, capsule_key, tenant, by=body.by), x_tenant)
+
+    @app.get("/v1/capsules/{capsule_key}/sweeps")
+    def capsule_sweeps(capsule_key: str, x_tenant: str | None = Header(default=None)) -> dict:
+        """경계 탐색 attached to the capsule, each point with its real CARLA job result so far."""
+        return _step(lambda tenant: sweeps_view(services, capsule_key, tenant), x_tenant)
+
+    @app.get("/v1/capsules/{capsule_key}/sweeps/parameters")
+    def capsule_sweep_parameters(capsule_key: str, x_tenant: str | None = Header(default=None)) -> dict:
+        return _step(lambda tenant: sweep_parameters(services, capsule_key, tenant), x_tenant)
+
+    @app.post("/v1/capsules/{capsule_key}/sweeps")
+    def start_sweep(capsule_key: str, body: SweepBody, x_tenant: str | None = Header(default=None)) -> dict:
+        """The test engineer's boundary search: one CARLA job per value between start and end (draft capsule only)."""
+        return _step(lambda tenant: run_sweep(services, capsule_key, tenant, by=body.by, parameter=body.parameter, start=body.start, end=body.end, steps=body.steps), x_tenant)
+
+    @app.delete("/v1/capsules/{capsule_key}/sweeps/{sweep_id}")
+    def remove_sweep(capsule_key: str, sweep_id: str, by: str = "테스트팀", x_tenant: str | None = Header(default=None)) -> dict:
+        return _step(lambda tenant: delete_sweep(services, capsule_key, tenant, by=by, sweep_id=sweep_id), x_tenant)
 
     @app.post("/v1/capsules/{capsule_key}/run")
     def capsule_run(capsule_key: str, body: CapsuleRunBody, x_tenant: str | None = Header(default=None)) -> dict:

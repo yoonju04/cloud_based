@@ -134,3 +134,85 @@ def test_a_case_reopened_by_another_run_or_without_a_dispatch_never_reaches_the_
     assert client.post(f"/v1/capsules/{key}/dispatch/send", json={"by": "정윤주"}).json()["state"] == "sent"
     assert client.get(f"/v1/capsules/{key}").json()["stage"]["turn"] == "dev"
     assert "request_evidence" in str(_skills(client, key))  # now the dev agent asks for the evidence
+
+def _finish_point(client, job_id, value, run_file="curve_evasive_v1_carla_run.json"):
+    """What the PC runner posts for one point: the stored real CARLA run, re-tagged to this job's value and code."""
+    import json as _json
+
+    from test_carla_jobs import AUTH as _A  # noqa: F401
+
+    job = client.get(f"/v1/carla/jobs/{job_id}").json()
+    run = xsim_result({"capsule_key": job["capsule_key"], "version": job["version"], "code_sha": job["code_sha"], "parameter_value": job["value"]}, DATA / run_file)
+    run["value"] = job["value"]
+    run["handoff_video"]["meta"]["value"] = job["value"]
+    return client.post(f"/v1/runner/jobs/{job_id}/result", json={"runner_id": "pc-1", "run": run}, headers=AUTH).json()
+
+
+def test_a_boundary_search_queues_one_carla_job_per_value_and_marks_where_the_verdict_flips(client):
+    from handoff.workflow import process_one
+
+    job, _ = _failed_curve_job(client)
+    key = client.post(f"/v1/carla/jobs/{job['id']}/case?by=정윤주").json()["capsule_key"]
+    process_one(client.services)
+    params = client.get(f"/v1/capsules/{key}/sweeps/parameters").json()
+    assert params["mode"] == "carla" and params["parameters"][0]["value"] == 80.0 and params["default_points"] == 5
+    name = params["parameters"][0]["name"]
+    bad = [dict(parameter="nope", start=60, end=90, steps=5), dict(parameter=name, start=90, end=60, steps=5), dict(parameter=name, start=60, end=90, steps=2),
+           dict(parameter=name, start=60, end=90, steps=40)]
+    assert all(client.post(f"/v1/capsules/{key}/sweeps", json=b).status_code == 422 for b in bad)
+
+    made = client.post(f"/v1/capsules/{key}/sweeps", json={"by": "정윤주", "parameter": name, "start": 60, "end": 100, "steps": 5})
+    assert made.status_code == 200, made.text
+    sw = made.json()
+    assert [p["value"] for p in sw["points"]] == [60.0, 70.0, 80.0, 90.0, 100.0] and sw["mode"] == "carla" and not sw["done"] and sw["finished"] == 0
+    assert all(p["state"] == "queued" and p["passed"] is None for p in sw["points"])
+    assert client.post(f"/v1/capsules/{key}/sweeps", json={"parameter": name, "start": 60, "end": 100, "steps": 5}).status_code == 422  # one at a time
+
+    for _ in range(5):  # the runner takes the jobs one by one; the real results come back point by point
+        got = claim(client)
+        assert got["job"]["origin"] == "sweep" and got["bundle"]["repeats"] == 1 and got["bundle"]["parameter_value"] in sw_values(sw)
+        pv = got["bundle"]["parameter_value"]  # stored real CARLA runs stand in for the PC: the fixed code passes below 80 km/h, v1 fails from there
+        _finish_point(client, got["job"]["id"], pv, "curve_evasive_fix_carla_run.json" if pv < 80 else "curve_evasive_v1_carla_run.json")
+        mid = client.get(f"/v1/capsules/{key}/sweeps").json()["sweeps"][0]
+        assert mid["finished"] >= 1
+    final = client.get(f"/v1/capsules/{key}/sweeps").json()["sweeps"][0]
+    assert final["done"] and final["judged"] == 5 and all(p["verdict"] in ("PASS", "FAIL") and p["min_gap_m"] is not None for p in final["points"])
+    assert [p["verdict"] for p in final["points"]] == ["PASS", "PASS", "FAIL", "FAIL", "FAIL"]
+    assert final["boundary"] == [{"from": 70.0, "to": 80.0, "from_passed": True, "to_passed": False, "unjudged_between": 0}]
+    view = client.get(f"/v1/capsules/{key}").json()
+    assert view["flow"]["state"] == "dev_fix" and view["dispatch"]["state"] == "draft"  # the sweep never moves the case
+
+    sent = client.post(f"/v1/capsules/{key}/dispatch/send", json={"by": "정윤주"}).json()
+    assert sent["sweeps"] and sent["sweeps"][0]["id"] == sw["id"]  # it travels with the capsule
+    assert client.get(f"/v1/capsules/{key}/sweeps").json()["sweeps"][0]["id"] == sw["id"]
+    assert client.post(f"/v1/capsules/{key}/sweeps", json={"parameter": name, "start": 60, "end": 100, "steps": 5}).status_code == 422  # after 전송 no new sweep
+
+
+def sw_values(sw):
+    return [p["value"] for p in sw["points"]]
+
+
+def test_boundary_is_the_interval_between_neighbouring_points_whose_verdict_differs():
+    from handoff.workflow import boundary_of, judge
+
+    pts = [{"value": v, "passed": p} for v, p in [(60, True), (70, True), (80, False), (90, False), (100, None)]]
+    assert boundary_of(pts) == [{"from": 70, "to": 80, "from_passed": True, "to_passed": False, "unjudged_between": 0}]
+    assert boundary_of([{"value": 1, "passed": False}, {"value": 2, "passed": False}]) == []
+    gap = [{"value": 1, "passed": True}, {"value": 2, "passed": None}, {"value": 3, "passed": False}]
+    assert boundary_of(gap)[0]["unjudged_between"] == 1  # a point that did not run is not guessed
+    assert judge({"verdict": "PASS", "phantom_brake": False})["passed"] is True and judge({"verdict": "PASS", "phantom_brake": True})["passed"] is False
+    assert judge({"verdict": "FAIL"})["passed"] is False and judge(None) is None and judge({"verdict": None}) is None
+
+
+def test_deleting_a_draft_sweep_cancels_points_the_runner_has_not_taken(client):
+    from handoff.workflow import process_one
+
+    job, _ = _failed_curve_job(client)
+    key = client.post(f"/v1/carla/jobs/{job['id']}/case").json()["capsule_key"]
+    process_one(client.services)
+    name = client.get(f"/v1/capsules/{key}/sweeps/parameters").json()["parameters"][0]["name"]
+    sw = client.post(f"/v1/capsules/{key}/sweeps", json={"parameter": name, "start": 70, "end": 90, "steps": 3}).json()
+    gone = client.delete(f"/v1/capsules/{key}/sweeps/{sw['id']}").json()
+    assert gone["sweeps"] == []
+    assert client.post("/v1/runner/claim", json={"runner_id": "pc-1"}, headers=AUTH).json()["claimed"] is None  # nothing left for the runner
+    assert client.get(f"/v1/carla/jobs/{sw['points'][0]['job_id']}").json()["state"] == "failed"

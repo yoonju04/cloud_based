@@ -63,6 +63,11 @@ def record(bundle: dict, out: Path, *, repeats: int | None = None, video: bool =
         result["wall_s"] = round(time.time() - t0, 1)
         result["sensor_arrivals"] = len(getattr(world.sensor, "arrivals", []) or [])
         reps.append(result)
+        # Progress for the runner, which counts out/frames/*.png: one empty marker per filmed tick (not images).
+        marks = out / "frames"
+        marks.mkdir(exist_ok=True)
+        for k in range(len(world.frames)):
+            (marks / f"rep{i:02d}_{k:06d}.png").touch()
         print(f"rep {i + 1}/{n}: {result['verdict']} contact {result['contact_s']} min_gap {result['min_gap_m']} "
               f"stale {result['xsim'].get('stale_reads')} gpu {(result['load']['gpu_util_pct'] or {}).get('mean')}", flush=True)
         keep = featured is None or (featured["verdict"] == "PASS" and result["verdict"] == "FAIL")
@@ -101,6 +106,7 @@ def record(bundle: dict, out: Path, *, repeats: int | None = None, video: bool =
                 conditions=f"SIL: wet 0.8 g, sync dt {DT_S}s" + (f" | run {featured['xsim']['featured_rep']}/{n}" if n > 1 else ""),
                 stack_settings={}, recorded_at=videos.now(), recorder="handoff.xsim.carla_run", **run_["recording"])
     (out / "frames.json").write_text(json.dumps(meta), encoding="utf-8")
+    shutil.rmtree(out / "frames", ignore_errors=True)
     videos.encode(featured_dir / "frames", "%06d.png", meta, out / "video.mp4")
     shutil.rmtree(featured_dir, ignore_errors=True)
     return {"run": run_, "meta": meta}

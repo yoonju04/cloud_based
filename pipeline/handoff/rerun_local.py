@@ -36,7 +36,25 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     bundle = json.loads(args.bundle.read_text(encoding="utf-8"))
     tag = {"capsule_key": bundle["capsule_key"], "version": bundle["version"], "code_sha": bundle["code_sha"]}
-    if args.backend == "carla" and not args.no_video:
+    from handoff.xsim.scenarios import is_xsim
+
+    if is_xsim(bundle["scenario"]) and args.backend == "carla":
+        from handoff.xsim.carla_run import record as record_xsim
+
+        with tempfile.TemporaryDirectory(prefix="rerun-") as tmp:
+            folder = args.work_dir or Path(tmp)
+            got = record_xsim(bundle, folder, repeats=bundle.get("repeats"), video=not args.no_video)
+            run = got["run"]
+            if got["meta"] is not None:
+                run["handoff_video"] = {"meta": got["meta"], "mp4_base64": base64.b64encode((folder / "video.mp4").read_bytes()).decode(),
+                                        "recording": run.get("recording")}
+    elif is_xsim(bundle["scenario"]):
+        from handoff.xsim.carla_run import controller_source
+        from handoff.xsim.scenarios import run_local
+
+        run = run_local(bundle["scenario"], bundle.get("parameter_value"), controller_source(bundle), backend=args.backend,
+                        seed=int(bundle.get("seed", 0)), code_label=bundle.get("label") or "")
+    elif args.backend == "carla" and not args.no_video:
         from handoff.record_carla import record
 
         with tempfile.TemporaryDirectory(prefix="rerun-") as tmp:

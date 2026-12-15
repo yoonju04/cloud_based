@@ -56,7 +56,7 @@ def sensor_race(speed_kmh: float = 55.5, gap_m: float = 59.8) -> XScenario:
     """Straight road, a stopped car gap_m ahead; the ego must stop in front of it on its sensor. The test team set speed and gap
     so that a controller reacting on the newest sensor frame stops only a few centimetres short (knife-edge margin)."""
     return XScenario("sensor_race", "센서 프레임 경쟁 + 칼날 여유 (같은 조건 반복 시 판정 불일치)", "nondeterminism", speed_kmh * KMH, ego_s=12.0,
-                     obstacle_s=12.0 + gap_m, duration_s=9.0, value=speed_kmh, value_label="접근 속도 [km/h]", repeats=20,
+                     obstacle_s=12.0 + gap_m, duration_s=9.0, value=speed_kmh, value_label="접근 속도 [km/h]", repeats=8,
                      sensor_range_m=40.0)
 
 

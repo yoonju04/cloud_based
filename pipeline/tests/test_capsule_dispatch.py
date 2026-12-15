@@ -56,11 +56,11 @@ def test_a_new_case_is_a_draft_capsule_until_the_test_team_sends_it(client):
 
     edited = client.patch(f"/v1/capsules/{key}/dispatch", json={"by": "정윤주", "notes": "곡선 진입 직후 바깥으로 밀림", "severity": "high",
                                                                   "exclude_files": ["telemetry/local.parquet", "manifest.json"], "evidence": {"local_video": False},
-                                                                  "run": {"target": "both", "repeats": 2}})
+                                                                  "run": {"target": "both", "repeats": 2}})  # an old client may still send run settings: ignored
     assert edited.status_code == 200, edited.text
     d = edited.json()
     assert d["severity"] == "high" and d["exclude_files"] == ["telemetry/local.parquet"] and d["evidence"]["local_video"] is False
-    assert d["run"] == {"target": "both", "repeats": 2} and d["history"][-1]["by"] == "정윤주"
+    assert "run" not in d and d["history"][-1]["by"] == "정윤주"
     assert client.patch(f"/v1/capsules/{key}/dispatch", json={"severity": "urgent"}).status_code == 422
 
     files = client.get(f"/v1/capsules/{key}/code").json()["files"]
@@ -92,7 +92,7 @@ def test_the_dev_team_runs_the_received_capsule_without_moving_the_case(client):
     local = next(r for r in runs if r["target"] == "local")
     assert local["state"] == "done" and local["verdict"] in ("PASS", "FAIL") and local["simulator"].startswith("python")
     got = claim(client)
-    assert got["job"]["id"] == carla["job_id"] and got["job"]["origin"] == "capsule_run" and got["bundle"]["repeats"] == 2
+    assert got["job"]["id"] == carla["job_id"] and got["job"]["origin"] == "capsule_run" and got["bundle"]["repeats"] == 1
     done = client.post(f"/v1/runner/jobs/{carla['job_id']}/result", json={"runner_id": "pc-1", "run": xsim_result(got["bundle"], DATA / "curve_evasive_v1_carla_run.json")},
                        headers=AUTH).json()
     assert done["state"] == "done" and "캡슐 실행" in (done["case_note"] or "")
@@ -216,3 +216,51 @@ def test_deleting_a_draft_sweep_cancels_points_the_runner_has_not_taken(client):
     assert gone["sweeps"] == []
     assert client.post("/v1/runner/claim", json={"runner_id": "pc-1"}, headers=AUTH).json()["claimed"] is None  # nothing left for the runner
     assert client.get(f"/v1/carla/jobs/{sw['points'][0]['job_id']}").json()["state"] == "failed"
+
+
+def test_every_carla_job_of_a_zip_case_carries_the_zips_controller_that_the_runner_accepts(client):
+    """The live bug: sweep / capsule jobs of a case handed over as a zip had no controller in their bundle (v1 has no files of its own),
+    so carla_run refused them. Goes through the real job-creation and claim path and checks what carla_run itself checks."""
+    from handoff.workflow import process_one
+    from handoff.xsim import service as xsim
+    from handoff.xsim.carla_run import controller_source
+
+    scene, _ = _failed_curve_job(client)
+    key = client.post(f"/v1/carla/jobs/{scene['id']}/case?by=정윤주").json()["capsule_key"]
+    process_one(client.services)
+    handed = S.demo_source("curve_evasive", "v1")
+    scene_sha = client.get(f"/v1/carla/jobs/{scene['id']}").json()["code_sha"]
+    name = client.get(f"/v1/capsules/{key}/sweeps/parameters").json()["parameters"][0]["name"]
+
+    def check(got, origin):
+        assert got["job"]["origin"] == origin
+        assert controller_source(got["bundle"]) == handed  # what carla_run.record() reads first; raises unless exactly one file
+        assert list(got["bundle"]["overrides"]) == [xsim.path_of("curve_evasive")] and got["bundle"]["code_sha"] == scene_sha
+
+    client.post(f"/v1/capsules/{key}/sweeps", json={"parameter": name, "start": 60, "end": 100, "steps": 3})
+    for _ in range(3):
+        got = claim(client)
+        check(got, "sweep")
+        assert got["bundle"]["parameter_value"] in (60.0, 80.0, 100.0) and got["bundle"]["repeats"] == 1
+        client.post(f"/v1/runner/jobs/{got['job']['id']}/fail", json={"runner_id": "pc-1", "message": "test"}, headers=AUTH)
+    client.post(f"/v1/capsules/{key}/dispatch/send", json={"by": "정윤주"})
+    client.post(f"/v1/capsules/{key}/run", json={"by": "전수빈", "target": "carla"})
+    got = claim(client)
+    check(got, "capsule_run")
+    assert got["bundle"]["repeats"] == 1
+
+
+def test_boundary_search_jobs_stay_out_of_the_main_job_list_but_can_be_listed_apart(client):
+    from handoff.workflow import process_one
+
+    scene, _ = _failed_curve_job(client)
+    key = client.post(f"/v1/carla/jobs/{scene['id']}/case").json()["capsule_key"]
+    process_one(client.services)
+    name = client.get(f"/v1/capsules/{key}/sweeps/parameters").json()["parameters"][0]["name"]
+    sw = client.post(f"/v1/capsules/{key}/sweeps", json={"parameter": name, "start": 60, "end": 100, "steps": 3}).json()
+    main = client.get("/v1/carla/status").json()
+    assert main["jobs"] and all(j["origin"] != "sweep" for j in main["jobs"])
+    assert all(j["origin"] != "sweep" for j in client.get(f"/v1/carla/status?capsule_key={key}").json()["jobs"])
+    apart = client.get(f"/v1/carla/status?origin=sweep&capsule_key={key}").json()["jobs"]
+    assert sorted(j["id"] for j in apart) == sorted(p["job_id"] for p in sw["points"])
+    assert client.get(f"/v1/carla/jobs/{sw['points'][0]['job_id']}").status_code == 200  # still reachable by id (the sweep table links to it)

@@ -163,7 +163,7 @@ export type CapsuleRun = {
 export type Dispatch = {
   state: "draft" | "sent"; notes: string; severity: "high" | "medium" | "low"; exclude_files: string[];
   evidence: Record<"cloud_video" | "local_video" | "telemetry" | "run_log" | "local_package", boolean>;
-  run: { target: "carla" | "local" | "both"; repeats: number | null };
+  run?: { target: "carla" | "local" | "both"; repeats: number | null };  // older rows only; not used any more
   created_by: string; created_at: string; sent_by?: string | null; sent_at?: string | null;
   history: { at: string; by: string; what: string }[]; runs: CapsuleRun[];
 };

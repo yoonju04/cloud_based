@@ -273,6 +273,15 @@ def _queue_carla(services: Services, key: str, tenant: str, version: str, by: st
         _say(services, key, tenant, "dev_team", "carla_runner", "carla_job", f"{version} CARLA 작업을 등록하지 못했어요: {exc}", None)
 
 
+def run_overrides(services: Services, tenant: str, key: str, data: dict, version: str) -> dict[str, str]:
+    """The code a CARLA or local run of this version executes: the flow's edits over, for a case handed over as a zip with its own scene,
+    that zip's controller (v1 has no files of its own: its controller is the scene job's). Cases without a scene are unchanged."""
+    scene = _scene_job(services, tenant, key)
+    base = dict((scene or {}).get("overrides") or {})
+    base.update(codeflow.overrides_of(data, version))
+    return base
+
+
 def _scene_job(services: Services, tenant: str, key: str) -> dict | None:
     """The CARLA job a case was opened from, when that job's code came as a zip with its own scene (handoff.xsim)."""
     pointer = f"{tenant}/cases/{key}/scene_package.json"
@@ -659,7 +668,7 @@ class DispatchError(ValueError):
 
 def _default_dispatch(by: str) -> dict:
     return {"notes": "", "severity": "medium", "exclude_files": [], "evidence": {k: True for k in OPTIONAL_EVIDENCE},
-            "run": {"target": "carla", "repeats": None}, "created_by": by, "created_at": codeflow.now(), "history": [], "runs": []}
+            "created_by": by, "created_at": codeflow.now(), "history": [], "runs": []}
 
 
 def start_draft(services: Services, key: str, tenant: str, *, by: str) -> dict:
@@ -716,7 +725,7 @@ def _dispatch_row(session, key: str, tenant: str) -> CaseDispatchRecord:
 
 
 def update_dispatch(services: Services, key: str, tenant: str, *, by: str, changes: dict) -> dict:
-    """The test engineer's edits to the capsule before 전송: notes, severity, enclosed files/evidence, run settings."""
+    """The test engineer's edits to the capsule before 전송: notes, severity, enclosed files/evidence (older rows may still carry run settings: ignored)."""
     with _session(services, tenant) as session:
         row = _dispatch_row(session, key, tenant)
         if row.state != "draft":
@@ -746,20 +755,6 @@ def update_dispatch(services: Services, key: str, tenant: str, *, by: str, chang
             if ev != data.get("evidence"):
                 data["evidence"] = ev
                 what.append("동봉 증거")
-        if "run" in changes:
-            run = dict(changes["run"] or {})
-            target = run.get("target", data.get("run", {}).get("target", "carla"))
-            if target not in RUN_TARGETS:
-                raise DispatchError("실행 대상은 carla · local · both 중 하나예요")
-            repeats = run.get("repeats")
-            if repeats is not None:
-                repeats = int(repeats)
-                if not 1 <= repeats <= 8:
-                    raise DispatchError("CARLA 반복 횟수는 1~8번이에요")
-            new = {"target": target, "repeats": repeats}
-            if new != data.get("run"):
-                data["run"] = new
-                what.append("실행 설정")
         if what:
             data.setdefault("history", []).append({"at": codeflow.now(), "by": by, "what": ", ".join(what)})
             data["history"] = data["history"][-30:]
@@ -887,7 +882,7 @@ def run_sweep(services: Services, key: str, tenant: str, *, by: str, parameter: 
         scenario = row.manifest["scenario"]
         seed = int(row.manifest.get("seed", 0))
         version = data["current"]
-        overrides = codeflow.overrides_of(data, version)
+    overrides = run_overrides(services, tenant, key, data, version)
     sweep_id = "sw_" + uuid.uuid4().hex[:8]
     values = [round(start + (end - start) * i / (steps - 1), 4) for i in range(steps)]
     points = []
@@ -940,19 +935,16 @@ def run_capsule(services: Services, key: str, tenant: str, *, by: str, target: s
         if disp is None or disp.state != "sent":
             raise DispatchError("테스트팀이 아직 이 캡슐을 전송하지 않았어요")
         data = dict(record.data)
-        settings = (disp.data or {}).get("run", {})
         scenario = row.manifest["scenario"]
         value, seed = scenario.get("parameter_value"), int(row.manifest.get("seed", 0))
         version = data["current"]
-        overrides = codeflow.overrides_of(data, version)
         capsule = _load(services, row)
+    overrides = run_overrides(services, tenant, key, data, version)
     made = []
     if target in ("carla", "both"):
         from handoff import carla_jobs
 
-        extra = {"filename": f"{version} 캡슐 실행 (개발팀)", "capsule_run": True}
-        if settings.get("repeats"):
-            extra["repeats"] = int(settings["repeats"])
+        extra = {"filename": f"{version} 캡슐 실행 (개발팀)", "capsule_run": True, "repeats": 1}  # one run; repeat checks are not part of the capsule run
         job = carla_jobs.enqueue(services, tenant, origin="capsule_run", scenario=scenario["key"], value=value, seed=seed, overrides=overrides, by=by,
                                  capsule_key=key, version=version, extra=extra)
         made.append({"id": job["id"], "target": "carla", "version": version, "by": by, "at": codeflow.now(), "job_id": job["id"], "state": "queued"})

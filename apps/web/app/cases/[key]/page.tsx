@@ -31,7 +31,7 @@ const OWNER_NAME: Record<Owner, string> = { dev: "개발팀", test: "테스트�
 // The test team never sees what the dev team changed in the code (no change/diff tab, no change reasons).
 const TABS: Record<"dev" | "test", [Tab, string][]> = {
   dev: [["overview", "개요"], ["code", "코드"], ["replay", "리플레이"], ["rerun", "재실행"], ["capsule", "캡슐"], ["activity", "활동"]],
-  test: [["bundle", "캡슐 동봉"], ["verify", "검증"], ["replay", "리플레이"], ["capsule", "캡슐"], ["activity", "활동"]],
+  test: [["bundle", "캡슐 동봉"], ["verify", "검증"], ["replay", "리플레이"], ["activity", "활동"]],  // the capsule files and conditions are the dev team's view
 };
 // Activity entries that carry the dev team's code change; hidden on the test team's screen.
 const CHANGE_ENTRIES = new Set(["version", "code_upload", "upload_analysis"]);
@@ -1150,7 +1150,6 @@ function AiBadge({ view }: { view: CapsuleView }) {
     : <span className="s-pill neutral" title="Bedrock 연결 전이라 LLM 대신 mock 제공자를 써요. 결론은 규칙과 실험(시뮬레이션)에서 나와요" data-testid="ai-mock">규칙 기반 + mock LLM (Bedrock 연결 전)</span>;
 }
 
-const RUN_TARGET: Record<Dispatch["run"]["target"], string> = { carla: "CARLA (클라우드 SIL)", local: "로컬 (Python 월드)", both: "CARLA + 로컬 둘 다" };
 const FIXED_FILES = new Set(["manifest.json", "result.json"]);
 
 /** 캡슐 동봉: the test engineer checks and edits the capsule, then sends it to the dev team (전송). Nothing reaches the dev team before that. */
@@ -1166,7 +1165,7 @@ function BundleTab({ view, vids, account, onDone }: { view: CapsuleView; vids: C
   if (!d || !form) return <p className="muted">이 케이스는 캡슐 동봉 단계 없이 개발팀에 간 케이스예요.</p>;
   const editable = d.state === "draft" && account.role === "test";
   const set = (patch: Partial<Dispatch>) => { setForm({ ...form, ...patch }); setDirty(true); };
-  const body = () => ({ by: account.name, notes: form.notes, severity: form.severity, exclude_files: form.exclude_files, evidence: form.evidence, run: form.run });
+  const body = () => ({ by: account.name, notes: form.notes, severity: form.severity, exclude_files: form.exclude_files, evidence: form.evidence });
 
   async function save() {
     setBusy("save"); setError(null);
@@ -1214,21 +1213,6 @@ function BundleTab({ view, vids, account, onDone }: { view: CapsuleView; vids: C
                 {(Object.keys(EVIDENCE_LABEL) as (keyof Dispatch["evidence"])[]).map((k) => (
                   <label key={k}><input type="checkbox" checked={form.evidence[k]} disabled={!editable} onChange={(e) => set({ evidence: { ...form.evidence, [k]: e.target.checked } })} /> {EVIDENCE_LABEL[k]}</label>
                 ))}
-              </div>
-            </div>
-            <div className="bd-field">
-              <span className="bd-label">개발팀 캡슐 실행 설정</span>
-              <div className="bd-row">
-                <select className="s-input" value={form.run.target} disabled={!editable} aria-label="실행 대상" onChange={(e) => set({ run: { ...form.run, target: e.target.value as Dispatch["run"]["target"] } })}>
-                  {(Object.keys(RUN_TARGET) as Dispatch["run"]["target"][]).map((k) => <option key={k} value={k}>{RUN_TARGET[k]}</option>)}
-                </select>
-                <label className="faint">CARLA 반복
-                  <select className="s-input" value={form.run.repeats ?? ""} disabled={!editable} aria-label="CARLA 반복 횟수"
-                    onChange={(e) => set({ run: { ...form.run, repeats: e.target.value ? Number(e.target.value) : null } })}>
-                    <option value="">시나리오 기본값</option>
-                    {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => <option key={n} value={n}>{n}번</option>)}
-                  </select>
-                </label>
               </div>
             </div>
             {error && <p className="s-error">{error}</p>}
@@ -1324,7 +1308,7 @@ function ReceivedCapsule({ view, account }: { view: CapsuleView; account: Accoun
       </p>
       <div className="rc-run">
         <b>캡슐 실행</b>
-        <span className="faint">지금 버전 {view.flow?.current ?? "v1"} · 테스트팀 설정: {RUN_TARGET[d.run?.target ?? "carla"]}{d.run?.repeats ? " · CARLA " + d.run.repeats + "번" : ""}</span>
+        <span className="faint">지금 버전 {view.flow?.current ?? "v1"} · 한 번씩 실행해요</span>
         <span className="s-spacer" />
         {(["carla", "local", "both"] as const).map((t) => (
           <button key={t} className={"s-btn small" + (t === (d.run?.target ?? "carla") ? " primary" : "")} disabled={!!busy || !view.flow} data-testid={"capsule-run-" + t} onClick={() => run(t)}>

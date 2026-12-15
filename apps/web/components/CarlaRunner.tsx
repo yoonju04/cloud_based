@@ -28,16 +28,18 @@ export type CarlaStatus = {
   runner: { id: string; name: string; info: Record<string, string | boolean>; job_id: string | null; last_seen: string; age_s: number; online: boolean } | null;
 };
 
-export function useCarlaStatus(capsuleKey?: string, everyMs = 2000) {
+export function useCarlaStatus(capsuleKey?: string, everyMs = 2000, origin?: string, enabled = true) {
   const [status, setStatus] = useState<CarlaStatus | null>(null);
   const load = useCallback(() => {
-    call<CarlaStatus>("/v1/carla/status" + (capsuleKey ? "?capsule_key=" + capsuleKey : "")).then(setStatus).catch(() => undefined);
-  }, [capsuleKey]);
+    const q = [capsuleKey ? "capsule_key=" + capsuleKey : "", origin ? "origin=" + origin + "&limit=40" : ""].filter(Boolean).join("&");
+    call<CarlaStatus>("/v1/carla/status" + (q ? "?" + q : "")).then(setStatus).catch(() => undefined);
+  }, [capsuleKey, origin]);
   useEffect(() => {
+    if (!enabled) return;
     load();
     const timer = window.setInterval(load, everyMs);
     return () => window.clearInterval(timer);
-  }, [load, everyMs]);
+  }, [load, everyMs, enabled]);
   return { status, reload: load };
 }
 
@@ -53,6 +55,8 @@ export function RunnerBadge({ status }: { status: CarlaStatus | null }) {
 export function CarlaRunnerPanel({ capsuleKey, title }: { capsuleKey?: string; title?: string }) {
   const { status, reload } = useCarlaStatus(capsuleKey);
   const jobs = status?.jobs ?? [];
+  const [showSweeps, setShowSweeps] = useState(false);
+  const sweeps = useCarlaStatus(capsuleKey, 4000, "sweep", showSweeps);
   return (
     <div className="s-card cr" data-testid="carla-runner">
       <div className="cr-head">
@@ -68,6 +72,11 @@ export function CarlaRunnerPanel({ capsuleKey, title }: { capsuleKey?: string; t
       {status && !status.token_configured && <p className="faint" style={{ margin: "8px 0 0" }}>이 서버에는 실행기 토큰이 설정되지 않아서 실행기가 연결할 수 없어요.</p>}
       {jobs.length === 0 && <p className="s-empty" style={{ margin: "10px 0 0" }}>아직 CARLA 작업이 없어요. 개발팀이 코드를 인계하면 여기서 자동으로 돌아요. 결과(영상·AI 분석)는 ‘결과 보기’에서 따로 열려요.</p>}
       {jobs.length > 0 && <JobTable jobs={jobs} onChange={reload} />}
+      <div style={{ marginTop: 10 }}>
+        <button className="s-btn small" onClick={() => setShowSweeps(!showSweeps)} data-testid="show-sweep-jobs">{showSweeps ? "경계 찾기 실행 숨기기" : "경계 찾기 실행 보기"}</button>
+        <span className="faint" style={{ marginLeft: 8 }}>경계 찾기의 점마다 도는 CARLA 실행은 위 목록에 섞이지 않고 여기서 따로 봐요</span>
+      </div>
+      {showSweeps && (sweeps.status?.jobs.length ? <JobTable jobs={sweeps.status.jobs} onChange={sweeps.reload} /> : <p className="faint" style={{ margin: "8px 0 0" }}>경계 찾기 실행이 없어요.</p>)}
     </div>
   );
 }

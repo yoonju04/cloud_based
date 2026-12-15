@@ -190,8 +190,10 @@ def enqueue_version(services, key: str, tenant: str, version: str, by: str) -> d
         value, seed = scenario.get("parameter_value"), int(row.manifest.get("seed", 0))
     finally:
         session.close()
+    from handoff.workflow import run_overrides
+
     return enqueue(services, tenant, origin="version", scenario=scenario["key"], value=value, seed=seed,
-                   overrides=codeflow.overrides_of(data, version), by=by, capsule_key=key, version=version,
+                   overrides=run_overrides(services, tenant, key, data, version), by=by, capsule_key=key, version=version,
                    extra={"filename": f"{version} 코드"})
 
 
@@ -502,7 +504,8 @@ def view(row: CarlaJobRecord) -> dict:
             "local_package": d.get("local_package"), "local_video": d.get("local_video")}
 
 
-def status(services, tenant: str, *, capsule_key: str | None = None, limit: int = 12) -> dict:
+def status(services, tenant: str, *, capsule_key: str | None = None, limit: int = 12, origin: str | None = None) -> dict:
+    """Runner state and recent jobs. Boundary-search points (origin "sweep") are not in the main list; ask for them with origin="sweep"."""
     session = _session(services, tenant)
     try:
         _expire(session, tenant)
@@ -510,6 +513,7 @@ def status(services, tenant: str, *, capsule_key: str | None = None, limit: int 
         query = select(CarlaJobRecord).where(CarlaJobRecord.tenant_id == tenant)
         if capsule_key:
             query = query.where(CarlaJobRecord.capsule_key == capsule_key)
+        query = query.where(CarlaJobRecord.origin == origin) if origin else query.where(CarlaJobRecord.origin != "sweep")
         rows = session.scalars(query.order_by(CarlaJobRecord.created_at.desc()).limit(limit)).all()
         runners = session.scalars(select(CarlaRunnerRecord).where(CarlaRunnerRecord.tenant_id == tenant)
                                   .order_by(CarlaRunnerRecord.last_seen.desc())).all()
@@ -701,8 +705,8 @@ def router(services, runs: Callable[[], dict[str, Path]]):
         return guard(lambda: complete(services, tenant_of(x_tenant), job_id, body.runner_id, body.run))
 
     @api.get("/v1/carla/status")
-    def carla_status(capsule_key: str | None = None, x_tenant: str | None = Header(default=None)) -> dict:
-        return status(services, tenant_of(x_tenant), capsule_key=capsule_key)
+    def carla_status(capsule_key: str | None = None, origin: str | None = None, limit: int = 12, x_tenant: str | None = Header(default=None)) -> dict:
+        return status(services, tenant_of(x_tenant), capsule_key=capsule_key, origin=origin, limit=max(1, min(limit, 40)))
 
     @api.get("/v1/carla/jobs/{job_id}")
     def carla_job(job_id: str, x_tenant: str | None = Header(default=None)) -> dict:

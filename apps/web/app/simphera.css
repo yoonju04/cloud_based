@@ -532,3 +532,23 @@ body.agent-open .sim { padding-right: 400px; }
 .er-table td, .er-table th { padding: 7px 10px; }
 .er-ok { color: var(--s-success, #1e8e3e); }
 .er-bad { color: var(--s-danger, #c0392b); }
+
+/* CARLA job: compact rows in the work area, full result on /jobs/<id> */
+.cr-table { margin-top: 10px; }
+.cr-table td { vertical-align: middle; }
+.cr-msg { max-width: 260px; white-space: normal; display: table-cell; }
+.cr-msg { overflow: hidden; }
+.cr-msg > .cr-clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.cr-actions { display: table-cell; width: 1%; }
+.cr-actions .s-btn { display: block; margin: 0 0 4px auto; text-align: center; }
+.cr-actions > * + * { margin-left: auto; }
+.cr-progress.mini { height: 5px; margin-top: 4px; width: 90px; }
+.jr-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; margin-bottom: 8px; }
+.jr-verdict { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.jr-video { max-width: 860px; }
+.jr-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px 16px; margin: 0 0 8px; }
+.jr-facts dt { font-size: 11px; color: #667; }
+.jr-facts dd { margin: 0; word-break: break-all; font-size: 13px; }
+
+.cr-table td:first-child { width: 32%; white-space: normal; overflow-wrap: anywhere; }
+.cr-msg { min-width: 230px; }

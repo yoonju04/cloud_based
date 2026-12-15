@@ -59,8 +59,8 @@ export function Shell({ role, crumbs, children, wide }: Props) {
         <div className="s-group">Validate</div>
         <span className="s-item off" title="Suites">{item("▭", "Suites")}</span>
         {account.role === "test"
-          ? <Link className={`s-item${on("/runs", "/cases")}`} href="/runs" title="테스트팀 작업함">{item("☰", "테스트팀 작업함")}</Link>
-          : <Link className={`s-item${on("/inbox", "/cases")}`} href="/inbox" title="개발팀 작업함">{item("⇄", "개발팀 작업함")}<span className="new">New</span></Link>}
+          ? <Link className={`s-item${on("/runs", "/cases", "/jobs")}`} href="/runs" title="테스트팀 작업함">{item("☰", "테스트팀 작업함")}</Link>
+          : <Link className={`s-item${on("/inbox", "/cases", "/jobs")}`} href="/inbox" title="개발팀 작업함">{item("⇄", "개발팀 작업함")}<span className="new">New</span></Link>}
         <div className="s-group">Capsule v1</div>
         <Link className={`s-item${on("/legacy", "/capsules")}`} href="/legacy" title="Inbox">{item("✉", "Inbox")}</Link>
         <Link className={`s-item${on("/latency")}`} href="/latency" title="Latency">{item("◔", "Latency")}</Link>

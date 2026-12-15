@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { SCENARIO_TITLE, call } from "../lib/handoff";
-import { JobCard, RunnerBadge, useCarlaStatus, type CarlaJob } from "./CarlaRunner";
+import { JobTable, RunnerBadge, useCarlaStatus, type CarlaJob } from "./CarlaRunner";
 
 type Scene = { run_id: string; scenario: string; seed: number; simulator: string };
 
@@ -51,7 +51,7 @@ export function HandoverCard({ by }: { by: string }) {
       <div className="cr-head">
         <div>
           <h2 style={{ margin: 0 }}>1. 코드 인계 — 클라우드 SIL(CARLA)로 보내기</h2>
-          <div className="faint">고친 .py 파일이나 주피터 노트북(.ipynb)을 올리면 패키지 파일에 맞춰 넣고, 실제 CARLA에서 바로 돌려요. 시나리오가 들어 있는 zip(package.json + controller.py + .xosc)은 그 시나리오로 돌려요. 결과는 테스트팀 화면에 자동으로 떠요.</div>
+          <div className="faint">고친 .py 파일이나 주피터 노트북(.ipynb)을 올리면 패키지 파일에 맞춰 넣고, 실제 CARLA에서 바로 돌려요. 시나리오가 들어 있는 zip(package.json + controller.py + .xosc)은 그 시나리오로 돌려요. 결과(영상·AI 분석)는 ‘결과 보기’에서 따로 열리고, 테스트팀 화면에도 자동으로 떠요.</div>
         </div>
         <RunnerBadge status={status} />
       </div>
@@ -68,7 +68,7 @@ export function HandoverCard({ by }: { by: string }) {
         </label>
       </div>
       {error && <div className="up-err" data-testid="handover-error"><b>올리지 못했어요.</b> {error}</div>}
-      {mine.map((j, i) => <JobCard key={j.id} job={j} open={i === 0} onChange={reload} />)}
+      {mine.length > 0 && <JobTable jobs={mine} onChange={reload} />}
     </div>
   );
 }

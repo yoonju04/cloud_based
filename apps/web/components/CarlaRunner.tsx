@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { SCENARIO_TITLE, call, formatTime } from "../lib/handoff";
-import { ResultDetails, type ResultDetailsData } from "./ResultDetails";
+import type { ResultDetailsData } from "./ResultDetails";
 
 /** The CARLA job queue (handoff.carla_jobs): runner status, jobs, and each real CARLA result. */
 export type CarlaResult = { verdict: "PASS" | "FAIL"; contact_s: number | null; contact_speed_mps: number | null; min_gap_m: number | null; min_ttc_s: number | null; brake_request_s: number | null; ticks: number };
@@ -59,23 +60,34 @@ export function CarlaRunnerPanel({ capsuleKey, title }: { capsuleKey?: string; t
         </div>
       </div>
       {status && !status.token_configured && <p className="faint" style={{ margin: "8px 0 0" }}>이 서버에는 실행기 토큰이 설정되지 않아서 실행기가 연결할 수 없어요.</p>}
-      {jobs.length === 0 && <p className="s-empty" style={{ margin: "10px 0 0" }}>아직 CARLA 작업이 없어요. 개발팀이 코드를 인계하면 여기서 자동으로 돌아요.</p>}
-      {jobs.map((j, i) => <JobCard key={j.id} job={j} open={i === 0} onChange={reload} />)}
+      {jobs.length === 0 && <p className="s-empty" style={{ margin: "10px 0 0" }}>아직 CARLA 작업이 없어요. 개발팀이 코드를 인계하면 여기서 자동으로 돌아요. 결과(영상·AI 분석)는 ‘결과 보기’에서 따로 열려요.</p>}
+      {jobs.length > 0 && <JobTable jobs={jobs} onChange={reload} />}
     </div>
   );
 }
 
-function verdictText(r: CarlaResult) {
+export function verdictText(r: CarlaResult) {
   return r.verdict === "FAIL" ? "FAIL · " + r.contact_s + "초 충돌" : "PASS · 최소 간격 " + r.min_gap_m + " m";
 }
 
-export function JobCard({ job, open, onChange }: { job: CarlaJob; open?: boolean; onChange?: () => void }) {
+export const jobName = (job: CarlaJob) => job.title ?? SCENARIO_TITLE[job.scenario] ?? job.scenario;
+export const jobSource = (job: CarlaJob) => (job.origin === "version" ? job.capsule_key + " · " + job.version : "코드 인계 · " + (job.filename ?? "코드"));
+
+/** The work area only lists jobs compactly; the video, AI analysis and repeats are on the job's own page (/jobs/<id>). */
+export function JobTable({ jobs, onChange }: { jobs: CarlaJob[]; onChange?: () => void }) {
+  return (
+    <table className="s-table cr-table" data-testid="carla-jobs">
+      <thead><tr><th>시나리오 · 파일</th><th>올린 사람 · 시각</th><th>상태</th><th>판정</th><th>한 줄 메시지</th><th /></tr></thead>
+      <tbody>{jobs.map((j) => <JobRow key={j.id} job={j} onChange={onChange} />)}</tbody>
+    </table>
+  );
+}
+
+export function JobRow({ job, onChange }: { job: CarlaJob; onChange?: () => void }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const r = job.result;
-  const what = job.origin === "version" ? job.capsule_key + " · " + job.version : "코드 인계 · " + (job.filename ?? "코드");
-  const changes = job.changed.flatMap((c) => c.constants.map((k) => k.name + " " + k.from + " → " + k.to));
   async function openCase() {
     setBusy(true);
     setError(null);
@@ -88,54 +100,22 @@ export function JobCard({ job, open, onChange }: { job: CarlaJob; open?: boolean
       setBusy(false);
     }
   }
+  const canOpenCase = !!r && !job.case_key && r.verdict === "FAIL" && job.origin === "handover" && job.baseline;
   return (
-    <details className={"cr-job " + job.state} open={open} data-testid={"carla-job-" + job.state}>
-      <summary>
+    <tr className={"cr-row " + job.state} data-testid={"carla-job-" + job.state}>
+      <td><div>{jobName(job)}</div><div className="faint mono">{jobSource(job)}</div></td>
+      <td className="faint">{job.by}<div>{formatTime(job.created_at)}</div></td>
+      <td>
         <span className={"s-pill " + TONE[job.state]}>{job.state_label}{job.state === "running" ? " " + Math.round(job.progress * 100) + "%" : ""}</span>
-        <b>{job.title ?? SCENARIO_TITLE[job.scenario] ?? job.scenario}</b>
-        <span className="mono faint">{what}</span>
-        {r && <span className={"s-pill " + (r.verdict === "PASS" ? "success" : "danger")}>{verdictText(r)}</span>}
-        <span className="faint">{job.by} · {formatTime(job.created_at)}{job.total_s != null ? " · 인계→결과 " + job.total_s + "초" : ""}</span>
-      </summary>
-      <div className="cr-body">
-        {(job.state === "running" || job.state === "queued") && (
-          <div className="cr-progress"><div style={{ width: Math.max(2, job.progress * 100) + "%" }} /></div>
-        )}
-        <p className={job.state === "failed" ? "s-error" : "muted"} style={{ margin: "6px 0" }}>{job.message}</p>
-        {changes.length > 0 && <p className="faint" style={{ margin: "0 0 6px" }}>바뀐 코드: <span className="mono">{changes.join(", ")}</span> · 코드 {job.code_sha}</p>}
-        {job.baseline && job.origin === "handover" && <p className="faint" style={{ margin: "0 0 6px" }}>저장소 기준 코드(v1)와 같은 코드 · 코드 {job.code_sha}</p>}
-        {r && job.video && (
-          <div className="cr-result">
-            <div className="cr-video">
-              <video src={job.video.url} controls muted playsInline autoPlay preload="auto" className="sv-video" data-testid="carla-job-video" />
-              <div className="faint">실제 CARLA 녹화 · {job.video.simulator_label} · 자차 추적 카메라 · {job.video.duration_s}초{job.wall_s != null ? " · 실행 " + job.wall_s + "초" : ""}</div>
-            </div>
-            <div>
-              <div className="cr-kpis">
-                <div><p>판정</p><b className={r.verdict === "PASS" ? "ok" : "bad"}>{r.verdict}</b></div>
-                <div><p>충돌 시각</p><b>{r.contact_s != null ? r.contact_s + "초" : "없음"}</b></div>
-                <div><p>최소 간격</p><b>{r.min_gap_m != null ? r.min_gap_m + " m" : "-"}</b></div>
-                <div><p>최소 TTC</p><b>{r.min_ttc_s != null ? r.min_ttc_s + "초" : "-"}</b></div>
-                <div><p>제동 요청</p><b>{r.brake_request_s != null ? r.brake_request_s + "초" : "-"}</b></div>
-              </div>
-              <h4 style={{ margin: "10px 0 4px" }}>분석 로그</h4>
-              <ul className="cr-analysis">{job.analysis.map((line, i) => <li key={i}>{line}</li>)}</ul>
-              {job.case_note && <p className="faint">{job.case_note}</p>}
-              {job.case_key ? (
-                <button className="s-btn small" onClick={() => router.push("/cases/" + job.case_key)}>케이스 보기 ({job.case_key})</button>
-              ) : r.verdict === "FAIL" && job.origin === "handover" && job.baseline ? (
-                <button className="s-btn primary small" data-testid="carla-open-case" disabled={busy} onClick={openCase}>{busy ? "여는 중…" : "케이스로 열기 (AI 분석 → 개발팀)"}</button>
-              ) : null}
-              {error && <p className="s-error">{error}</p>}
-            </div>
-          </div>
-        )}
-        {r && job.details && <ResultDetails details={job.details} />}
-        <details className="cr-log">
-          <summary>실행 로그 ({job.log.length}줄)</summary>
-          <pre className="s-pre">{job.log.map((l) => formatTime(l.at) + "  [" + (l.who === "runner" ? "실행기" : "서버") + "] " + l.text).join("\n")}</pre>
-        </details>
-      </div>
-    </details>
+        {(job.state === "running" || job.state === "queued") && <div className="cr-progress mini"><div style={{ width: Math.max(2, job.progress * 100) + "%" }} /></div>}
+      </td>
+      <td>{r ? <span className={"s-pill " + (r.verdict === "PASS" ? "success" : "danger")}>{verdictText(r)}</span> : <span className="faint">-</span>}</td>
+      <td className={"cr-msg " + (job.state === "failed" ? "s-error" : "muted")} title={job.message}><div className="cr-clamp">{job.message}</div>{error && <div className="s-error">{error}</div>}</td>
+      <td className="cr-actions">
+        <Link className="s-btn small" href={"/jobs/" + job.id} data-testid="job-result-link">결과 보기</Link>
+        {job.case_key && <Link className="s-btn small" href={"/cases/" + job.case_key}>케이스 보기</Link>}
+        {canOpenCase && <button className="s-btn primary small" data-testid="carla-open-case" disabled={busy} onClick={openCase}>{busy ? "여는 중…" : "케이스로 열기"}</button>}
+      </td>
+    </tr>
   );
 }
